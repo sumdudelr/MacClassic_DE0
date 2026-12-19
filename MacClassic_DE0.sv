@@ -12,6 +12,8 @@
 //    - Phase 4: SD card block controller, ROM loader, SCSI/Floppy/PRAM
 //============================================================================
 
+`timescale 1ns/100ps
+
 module MacClassic_DE0
 (
 	input         CLOCK_50,
@@ -57,6 +59,33 @@ module MacClassic_DE0
 	output        UART_TXD
 );
 
+wire        btn_reset, sw_res640, sw_wp, sw_vgatest;
+wire        pll_locked, pram_ready, scsi_bus_hold;
+wire        clk8_en_p, _cpuReset_o;
+wire        _hblank, _vblank, pixelOut, hsync, vsync;
+wire        dio_download, ldr_int_busy, wr_int_busy, ldr_int_readonly;
+wire [1:0]  diskMotor;
+wire [1:0]  diskAct;
+wire        dsk_int_ins;
+wire [15:0] sdram_do, sdram_out, extra_rom_data_demux;
+wire [15:0] wr_int_sd_buff_din;
+wire        unused_cpu_E, unused_cpu_BGn, unused_cpu_HALTEDn;
+wire        unused_loadSound, unused_snd_advance, unused_dskLoadAckExt;
+wire        unused_serialRTS, unused_snd_alt;
+wire [10:0] unused_audioOut;
+wire [21:0] unused_dskWriteAddrExt, unused_dskCommitAddrExt;
+wire [15:0] unused_dskWriteDataExt, unused_dskCommitBufDataExt;
+wire [7:0]  unused_dskCommitBufAddrExt;
+wire        unused_dskWriteReqExt, unused_dskCommitDoneExt, unused_dskCommitBufWrExt;
+wire signed [15:0] unused_cd_snd_l, unused_cd_snd_r;
+reg         rom_loaded = 1'b0;
+reg         n_reset = 1'b0;
+reg         disk_act = 1'b0;
+reg         dsk_int_ds = 1'b0, dsk_int_mfm = 1'b0, dsk_int_hd = 1'b0;
+reg         old_dl = 1'b0;
+reg         old_cyc = 1'b0;
+integer     timeout = 0;
+
 // -------------------- Board Controls & Status LEDs --------------------
 // SW[1:0] : RAM size (00 = 1 MB, 01 = 2 MB, 10/11 = 4 MB)
 // SW[2]   : Resolution (0 = 512x342 Original, 1 = 640x480)
@@ -64,10 +93,10 @@ module MacClassic_DE0
 // SW[9]   : VGA hardware smoke-test pattern (1 = test pattern, 0 = Mac video)
 // BUTTON[0]: System reset (active-low on DE0)
 
-wire btn_reset = ~BUTTON[0];
-wire sw_res640 = SW[2];
-wire sw_wp     = SW[3];
-wire sw_vgatest = SW[9];
+assign btn_reset  = ~BUTTON[0];
+assign sw_res640  = SW[2];
+assign sw_wp      = SW[3];
+assign sw_vgatest = SW[9];
 
 assign LEDG[0] = pll_locked;
 assign LEDG[1] = rom_loaded;
@@ -81,7 +110,6 @@ assign LEDG[9:7] = 3'b000;
 // -------------------- Clocks (ALTPLL) --------------------
 wire clk_mem;     // 65.0 MHz
 wire clk_sys;     // 32.5 MHz
-wire pll_locked;
 
 pll pll (
 	.refclk   (CLOCK_50),
@@ -93,16 +121,13 @@ pll pll (
 // -------------------- Reset & Latched Config --------------------
 reg [1:0] status_mem = 2'd0;
 reg       status_res640 = 1'b0;
-reg       n_reset = 1'b0;
 
-wire      pram_ready, pram_restart;
+wire      pram_restart;
 reg       pram_rst_req = 1'b0;
 wire      status_turbo = status_res640;
 
 // TODO (Phase 4): Drive rom_loaded = 1 once boot0.rom finishes loading into SDRAM.
-reg rom_loaded = 1'b0;
 always @(posedge clk_sys) begin
-	reg old_dl = 1'b0;
 	old_dl <= dio_download;
 	if (!pll_locked)
 		rom_loaded <= 1'b0;
@@ -192,7 +217,7 @@ wire  [VDNUM-1:0] img_mounted = {VDNUM{1'b0}};
 wire [63:0] img_size     = 64'd0;
 wire        img_readonly = 1'b0;
 
-wire        dio_download = 1'b0;
+assign      dio_download = 1'b0;
 wire        ioctl_write  = 1'b0;
 wire [24:0] ioctl_addr   = 25'd0;
 wire [15:0] ioctl_data   = 16'd0;
@@ -203,8 +228,8 @@ wire [1:0] configRAMSize = (status_mem == 2'd0) ? 2'b10 : // 1 MB
                            (status_mem == 2'd1) ? 2'b01 : // 2 MB
                                                   2'b11;  // 4 MB
 
-wire clk8, _cpuReset, _cpuReset_o, _cpuUDS, _cpuLDS, _cpuRW, _cpuAS;
-wire clk8_en_p, clk8_en_n, clk16_en_p, clk16_en_n;
+wire clk8, _cpuReset, _cpuUDS, _cpuLDS, _cpuRW, _cpuAS;
+wire clk8_en_n, clk16_en_p, clk16_en_n;
 wire _cpuVMA, _cpuVPA, _cpuDTACK;
 wire E_rising, E_falling;
 wire [2:0] _cpuIPL, cpuFC;
@@ -216,9 +241,8 @@ wire videoBusControl, dioBusControl, cpuBusControl, memoryLatch, vramAccess;
 wire [21:0] memoryAddr;
 wire [15:0] memoryDataOut;
 
-wire vid_alt, loadPixels, pixelOut, _hblank, _vblank, hsync, vsync;
+wire vid_alt, loadPixels;
 wire memoryOverlayOn, selectSCSI, selectSCC, selectIWM, selectVIA, selectRAM, selectROM, selectSEOverlay;
-wire scsi_bus_hold;
 wire [15:0] dataControllerDataOut;
 
 // -------------------- 640x480 Turbo DTACK & Blanking --------------------
@@ -271,7 +295,7 @@ fx68k fx68k (
 	.ASn        (_cpuAS),
 	.LDSn       (_cpuLDS),
 	.UDSn       (_cpuUDS),
-	.E          (),
+	.E          (unused_cpu_E),
 	.E_div      (status_turbo),
 	.E_PosClkEn (E_falling),
 	.E_NegClkEn (E_rising),
@@ -279,9 +303,9 @@ fx68k fx68k (
 	.FC0        (cpuFC[0]),
 	.FC1        (cpuFC[1]),
 	.FC2        (cpuFC[2]),
-	.BGn        (),
+	.BGn        (unused_cpu_BGn),
 	.oRESETn    (_cpuReset_o),
-	.oHALTEDn   (),
+	.oHALTEDn   (unused_cpu_HALTEDn),
 	.DTACKn     (_cpuDTACK),
 	.VPAn       (_cpuVPA),
 	.HALTn      (1'b1),
@@ -355,8 +379,8 @@ addrController_top ac0 (
 	.vramAccess      (vramAccess),
 	.memoryOverlayOn (memoryOverlayOn),
 	.snd_alt         (1'b0),
-	.loadSound       (),
-	.snd_advance     (),
+	.loadSound       (unused_loadSound),
+	.snd_advance     (unused_snd_advance),
 	.dskReadAddrInt  (dskReadAddrInt),
 	.dskReadAckInt   (dskReadAckInt),
 	.dskReadAddrExt  (dskReadAddrExt),
@@ -366,13 +390,13 @@ addrController_top ac0 (
 	.dskLoadAckInt   (slot3_int_ack_raw),
 	.dskLoadAddrExt  (22'd0),
 	.dskLoadReqExt   (1'b0),
-	.dskLoadAckExt   (),
+	.dskLoadAckExt   (unused_dskLoadAckExt),
 	.dskLoadWrEn     (dskLoadWrEn),
 	.dskLoadSelExt   (dskLoadSelExt)
 );
 
 // -------------------- Data Controller & Peripherals --------------------
-wire [1:0] diskEject, diskMotor, diskAct;
+wire [1:0] diskEject;
 wire       wc_int_commit_done, wc_int_commit_buf_wr;
 wire [21:0] wc_int_commit_addr;
 wire [7:0]  wc_int_commit_buf_addr;
@@ -435,7 +459,7 @@ dataController_top #(.SCSI_DEVS(SCSI_DEVS), .SCSI_CD_DEV(SCSI_CD_DEV)) dc0 (
 	.serialIn           (UART_RXD),
 	.serialOut          (UART_TXD),
 	.serialCTS          (1'b1),
-	.serialRTS          (),
+	.serialRTS          (unused_serialRTS),
 	.timestamp          (33'd0),
 	.rtc_bcd            (65'd0),
 	.pram_ext_addr      (pram_ext_addr),
@@ -451,8 +475,8 @@ dataController_top #(.SCSI_DEVS(SCSI_DEVS), .SCSI_CD_DEV(SCSI_CD_DEV)) dc0 (
 	.vid_alt            (vid_alt),
 	.memoryOverlayOn    (memoryOverlayOn),
 	// Audio dropped intentionally for DE0 port
-	.audioOut           (),
-	.snd_alt            (),
+	.audioOut           (unused_audioOut),
+	.snd_alt            (unused_snd_alt),
 	.loadSound          (1'b0),
 	.snd_advance        (1'b0),
 	.insertDisk         ({1'b0, dsk_int_ins}),
@@ -472,20 +496,20 @@ dataController_top #(.SCSI_DEVS(SCSI_DEVS), .SCSI_CD_DEV(SCSI_CD_DEV)) dc0 (
 	.dskWriteDataInt    (wc_int_wr_data),
 	.dskWriteReqInt     (wc_int_wr_req),
 	.dskWriteAckInt     (wc_int_wr_ack),
-	.dskWriteAddrExt    (),
-	.dskWriteDataExt    (),
-	.dskWriteReqExt     (),
+	.dskWriteAddrExt    (unused_dskWriteAddrExt),
+	.dskWriteDataExt    (unused_dskWriteDataExt),
+	.dskWriteReqExt     (unused_dskWriteReqExt),
 	.dskWriteAckExt     (1'b0),
 	.dskCommitDoneInt   (wc_int_commit_done),
 	.dskCommitAddrInt   (wc_int_commit_addr),
 	.dskCommitBufWrInt  (wc_int_commit_buf_wr),
 	.dskCommitBufAddrInt(wc_int_commit_buf_addr),
 	.dskCommitBufDataInt(wc_int_commit_buf_data),
-	.dskCommitDoneExt   (),
-	.dskCommitAddrExt   (),
-	.dskCommitBufWrExt  (),
-	.dskCommitBufAddrExt(),
-	.dskCommitBufDataExt(),
+	.dskCommitDoneExt   (unused_dskCommitDoneExt),
+	.dskCommitAddrExt   (unused_dskCommitAddrExt),
+	.dskCommitBufWrExt  (unused_dskCommitBufWrExt),
+	.dskCommitBufAddrExt(unused_dskCommitBufAddrExt),
+	.dskCommitBufDataExt(unused_dskCommitBufDataExt),
 	.img_mounted        (img_mounted[0]),
 	.img_size           (img_size[40:9]),
 	.cd_enable          (1'b0),
@@ -498,8 +522,8 @@ dataController_top #(.SCSI_DEVS(SCSI_DEVS), .SCSI_CD_DEV(SCSI_CD_DEV)) dc0 (
 	.sd_buff_dout       (sd_buff_dout),
 	.sd_buff_din        (scsi_sd_buff_din),
 	.sd_buff_wr         (sd_buff_wr),
-	.cd_snd_l           (),
-	.cd_snd_r           ()
+	.cd_snd_l           (unused_cd_snd_l),
+	.cd_snd_r           (unused_cd_snd_r)
 );
 
 // -------------------- PRAM & Floppy Loaders --------------------
@@ -534,8 +558,7 @@ wire [31:0] ldr_int_sd_lba, wr_int_sd_lba;
 assign sd_lba[2]      = ldr_int_busy ? ldr_int_sd_lba : wr_int_sd_lba;
 assign sd_buff_din[2] = wr_int_sd_buff_din;
 
-wire [15:0] wr_int_sd_buff_din;
-wire        wr_int_busy, ldr_int_done, ldr_int_busy, ldr_int_readonly;
+wire       ldr_int_done;
 wire [63:0] ldr_int_size;
 
 floppy_loader ldr_int (
@@ -580,12 +603,12 @@ floppy_sd_writer wr_int (
 	.busy            (wr_int_busy)
 );
 
-reg dsk_int_ds = 1'b0, dsk_int_ss = 1'b0, dsk_int_mfm = 1'b0, dsk_int_hd = 1'b0;
+reg dsk_int_ss = 1'b0;
 localparam [25:0] DSK_EMPTY_CY = 26'h3FFFFFF;
 reg [25:0] dsk_int_empty_cy = DSK_EMPTY_CY;
 reg        dsk_int_swap = 1'b0;
 wire       dsk_int_empty = (dsk_int_empty_cy != DSK_EMPTY_CY);
-wire       dsk_int_ins   = !dsk_int_empty && (dsk_int_ds || dsk_int_ss || dsk_int_mfm);
+assign     dsk_int_ins   = !dsk_int_empty && (dsk_int_ds || dsk_int_ss || dsk_int_mfm);
 
 always @(posedge clk_sys) begin
 	if (img_mounted[2] && img_size != 0) begin
@@ -616,9 +639,7 @@ always @(posedge clk_sys) begin
 	end
 end
 
-reg disk_act = 1'b0;
 always @(posedge clk_sys) begin
-	integer timeout = 0;
 	if (timeout != 0) begin
 		timeout  <= timeout - 1;
 		disk_act <= 1'b1;
@@ -634,8 +655,6 @@ reg [15:0] dio_data = 16'd0;
 reg        dio_write = 1'b0;
 
 always @(posedge clk_sys) begin
-	reg old_cyc = 1'b0;
-
 	if (ioctl_write) begin
 		dio_data   <= {ioctl_data[7:0], ioctl_data[15:8]};
 		dio_a      <= {3'b000, ioctl_addr[18:1]};
@@ -653,7 +672,7 @@ wire download_cycle = dio_download && dioBusControl;
 // Notice vramAccess is remapped below 8 MB (byte 0x700000 = word 0x380000) into
 // the unused external-floppy region so all of RAM + ROM + Floppy + VRAM fit in 8 MB.
 wire [21:0] sdram_addr = download_cycle ? {1'b1, dio_a[20:0]} :
-                         ~_romOE        ? {3'b100, memoryAddr[18:1]} :
+                         ~_romOE        ? {4'b0100, memoryAddr[18:1]} :
                          vramAccess     ? {7'b1110000, memoryAddr[15:1]} :
                                           {(dskReadAckInt || dskLoadWrEn), memoryAddr[21:1]};
 
@@ -662,8 +681,8 @@ wire [15:0] sdram_din = download_cycle ? dio_data : dskLoadWrEn ? slot3_int_data
 wire  [1:0] sdram_ds  = download_cycle ? 2'b11    : dskLoadWrEn ? 2'b11          : {!_memoryUDS, !_memoryLDS};
 wire        sdram_we  = download_cycle ? dio_write : dskLoadWrEn ? 1'b1          : !_ramWE;
 wire        sdram_oe  = download_cycle ? 1'b0      : (!_ramOE || !_romOE || dskReadAckInt);
-wire [15:0] sdram_do  = download_cycle ? 16'hFFFF  : dskReadAckInt ? extra_rom_data_demux :
-                        ~_romOE        ? rom_data  : sdram_out;
+assign sdram_do = download_cycle ? 16'hFFFF  : dskReadAckInt ? extra_rom_data_demux :
+                  ~_romOE        ? rom_data  : sdram_out;
 
 rom640_patch rom640_patch (
 	.res640 (status_res640),
@@ -673,8 +692,7 @@ rom640_patch rom640_patch (
 	.dout   (rom_data)
 );
 
-wire [15:0] extra_rom_data_demux = memoryAddr[0] ? {sdram_out[7:0], sdram_out[7:0]} : {sdram_out[15:8], sdram_out[15:8]};
-wire [15:0] sdram_out;
+assign extra_rom_data_demux = memoryAddr[0] ? {sdram_out[7:0], sdram_out[7:0]} : {sdram_out[15:8], sdram_out[15:8]};
 
 wire [12:0] sd_addr_full;
 wire  [1:0] sd_ba;
