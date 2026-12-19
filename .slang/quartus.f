@@ -35,3 +35,4 @@ D:\\Source\\Repos\\MacClassic_DE0\\rtl\\via6522.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\dataController_top.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\pram_nvr.sv
 D:\\Source\\Repos\\MacClassic_DE0\\MacClassic_DE0.sv
+D:\\Source\\Repos\\MacClassic_DE0\\rtl\\sdram_bist.v

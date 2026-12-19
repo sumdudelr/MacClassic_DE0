@@ -67,6 +67,14 @@ wire        dio_download, ldr_int_busy, wr_int_busy, ldr_int_readonly;
 wire [1:0]  diskMotor;
 wire [1:0]  diskAct;
 wire        dsk_int_ins;
+reg         bist_switch_meta = 1'b0;
+reg         sdram_bist_mode = 1'b0;
+wire [21:0] bist_addr;
+wire [15:0] bist_din;
+wire [1:0]  bist_ds;
+wire        bist_we, bist_oe;
+wire        bist_active, bist_pass_ok, bist_err_flag;
+wire [2:0]  bist_stage, bist_pass_cnt;
 wire [15:0] sdram_do, sdram_out, extra_rom_data_demux;
 wire [15:0] wr_int_sd_buff_din;
 wire        unused_cpu_E, unused_cpu_BGn, unused_cpu_HALTEDn;
@@ -90,6 +98,7 @@ integer     timeout = 0;
 // SW[1:0] : RAM size (00 = 1 MB, 01 = 2 MB, 10/11 = 4 MB)
 // SW[2]   : Resolution (0 = 512x342 Original, 1 = 640x480)
 // SW[3]   : Floppy write protect (1 = write-protected, 0 = writable)
+// SW[4]   : SDRAM BIST (1 = destructive memory test, 0 = normal operation)
 // SW[9]   : VGA hardware smoke-test pattern (1 = test pattern, 0 = Mac video)
 // BUTTON[0]: System reset (active-low on DE0)
 
@@ -105,7 +114,9 @@ assign LEDG[3] = n_reset;
 assign LEDG[4] = disk_act ^ |diskMotor;
 assign LEDG[5] = ldr_int_busy | wr_int_busy;
 assign LEDG[6] = scsi_bus_hold;
-assign LEDG[9:7] = 3'b000;
+assign LEDG[7] = bist_active;
+assign LEDG[8] = bist_pass_ok;
+assign LEDG[9] = bist_err_flag;
 
 // -------------------- Clocks (ALTPLL) --------------------
 wire clk_mem;     // 65.0 MHz
@@ -117,6 +128,11 @@ pll pll (
 	.outclk_1 (clk_sys),
 	.locked   (pll_locked)
 );
+
+always @(posedge clk_sys) begin
+	bist_switch_meta <= SW[4];
+	sdram_bist_mode  <= bist_switch_meta;
+end
 
 // -------------------- Reset & Latched Config --------------------
 reg [1:0] status_mem = 2'd0;
@@ -141,7 +157,7 @@ always @(posedge clk_sys) begin
 	if (pram_restart) pram_rst_req <= 1'b1;
 
 	if (clk8_en_p) begin
-		if (~pll_locked || btn_reset || ~_cpuReset_o || ~rom_loaded || ~pram_ready || pram_rst_req) begin
+		if (sdram_bist_mode || ~pll_locked || btn_reset || ~_cpuReset_o || ~rom_loaded || ~pram_ready || pram_rst_req) begin
 			pram_rst_req  <= 1'b0;
 			rst_cnt       <= 16'hFFFF;
 			n_reset       <= 1'b0;
@@ -428,7 +444,7 @@ dataController_top #(.SCSI_DEVS(SCSI_DEVS), .SCSI_CD_DEV(SCSI_CD_DEV)) dc0 (
 	.E_falling          (E_falling),
 	.machineType        (1'b1),
 	.turbo              (status_turbo),
-	._systemReset       (n_reset),
+	._systemReset       (n_reset & ~sdram_bist_mode),
 	._cpuReset          (_cpuReset),
 	._cpuIPL            (_cpuIPL),
 	._cpuUDS            (_cpuUDS),
@@ -684,6 +700,29 @@ wire        sdram_oe  = download_cycle ? 1'b0      : (!_ramOE || !_romOE || dskR
 assign sdram_do = download_cycle ? 16'hFFFF  : dskReadAckInt ? extra_rom_data_demux :
                   ~_romOE        ? rom_data  : sdram_out;
 
+sdram_bist sdram_bist (
+	.clk       (clk_sys),
+	.reset     (!pll_locked || !sdram_bist_mode),
+	.slot_tick (memoryLatch),
+	.sd_dout   (sdram_out),
+	.sd_addr   (bist_addr),
+	.sd_din    (bist_din),
+	.sd_ds     (bist_ds),
+	.sd_we     (bist_we),
+	.sd_oe     (bist_oe),
+	.active    (bist_active),
+	.pass_ok   (bist_pass_ok),
+	.err_flag  (bist_err_flag),
+	.stage_out (bist_stage),
+	.pass_cnt  (bist_pass_cnt)
+);
+
+wire [21:0] sdram_addr_selected = sdram_bist_mode ? bist_addr : sdram_addr;
+wire [15:0] sdram_din_selected  = sdram_bist_mode ? bist_din : sdram_din;
+wire [1:0]  sdram_ds_selected   = sdram_bist_mode ? bist_ds : sdram_ds;
+wire        sdram_we_selected   = sdram_bist_mode ? bist_we : sdram_we;
+wire        sdram_oe_selected   = sdram_bist_mode ? bist_oe : sdram_oe;
+
 rom640_patch rom640_patch (
 	.res640 (status_res640),
 	.mirror (cpuAddr[19]),
@@ -714,11 +753,11 @@ sdram sdram (
 	.sd_we  (DRAM_WE_N),
 	.sd_ras (DRAM_RAS_N),
 	.sd_cas (DRAM_CAS_N),
-	.din    (sdram_din),
-	.addr   ({2'b00, sdram_addr}),
-	.ds     (sdram_ds),
-	.we     (sdram_we),
-	.oe     (sdram_oe),
+	.din    (sdram_din_selected),
+	.addr   ({2'b00, sdram_addr_selected}),
+	.ds     (sdram_ds_selected),
+	.we     (sdram_we_selected),
+	.oe     (sdram_oe_selected),
 	.dout   (sdram_out)
 );
 

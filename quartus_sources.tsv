@@ -32,3 +32,4 @@ SYSTEMVERILOG_FILE	rtl/via6522.sv
 SYSTEMVERILOG_FILE	rtl/dataController_top.sv
 SYSTEMVERILOG_FILE	rtl/pram_nvr.sv
 SYSTEMVERILOG_FILE	MacClassic_DE0.sv
+VERILOG_FILE	rtl/sdram_bist.v

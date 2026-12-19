@@ -30,3 +30,4 @@ set_global_assignment -name VERILOG_FILE rtl/videoShifter.v
 set_global_assignment -name VERILOG_FILE rtl/rtc.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/pram_nvr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE MacClassic_DE0.sv
+set_global_assignment -name VERILOG_FILE rtl/sdram_bist.v
