@@ -4,16 +4,13 @@ Standalone FPGA port of the **Apple Macintosh Classic** (1990) to the **Altera /
 
 ## Project Status
 
-Bring-up is in progress for **Quartus II 13.1 Web Edition**:
-- MiSTer `sys/` framework, HPS interface, and audio path removed.
-- Cyclone V `altera_pll` replaced with Cyclone III `ALTPLL` (`65.0 MHz` / `32.5 MHz` from `CLOCK_50`) in [rtl/pll.v](rtl/pll.v).
-- Standalone top-level [MacClassic_DE0.sv](MacClassic_DE0.sv) wired for DE0 VGA (`4-bit` RGB), switches/buttons/LEDs, and `SCSI_DEVS = 1` (fitting comfortably inside the EP3C16's LE and M9K budgets).
-- Implemented initial **read-only SD SPI controller** for SDSC cards and an automatic 512 KB ROM loader. The ROM is expected at LBA 2048 (see below).
-- Remaining bring-up work:
-  1. DE0 board pin assignments (import from your Terasic DE0 reference `.qsf`)
-  2. 8 MB SDRAM column/timing adaptation in [rtl/sdram.v](rtl/sdram.v)
-  3. PS/2 keyboard & mouse host controllers
-  4. Runtime SD block storage for SCSI, floppy, and PRAM
+The Macintosh Classic now boots from the SD-backed SCSI hard disk on the DE0.
+
+- The project builds with **Quartus II 13.1 Web Edition**. DE0 pin assignments, including `HEX3..HEX0`, are in [MacClassic_DE0.qsf](MacClassic_DE0.qsf).
+- The standalone [MacClassic_DE0.sv](MacClassic_DE0.sv) uses a Cyclone III `ALTPLL` (`65.0 MHz` / `32.5 MHz`), the DE0 VGA output, and one SCSI hard-disk target.
+- The 8 MB SDRAM BIST has passed on hardware; the 512 KB ROM loads from an SDSC card at LBA 2048.
+- A fixed 512 MiB raw SCSI disk at LBA 4096 boots on hardware. SD sector writes are implemented, but guest write/power-cycle persistence has not yet been verified.
+- Still pending: PS/2 keyboard and mouse, floppy and PRAM SD-image mounting, and guest write-persistence testing. Sound is intentionally omitted.
 
 See **[PORTING_PLAN.md](PORTING_PLAN.md)** for the full step-by-step roadmap and periodic hardware/simulation testing checkpoints.
 
@@ -51,7 +48,7 @@ sudo dd if=system7-512m.img of=/dev/sdX bs=512 seek=4096 conv=notrunc,fsync stat
 
 Replace `/dev/sdX` with the correct whole-card device, not a partition. This overwrites the image region on the card; back up anything important first. The controller reads and writes the mounted SCSI image, but the ROM area and the gap before LBA 4096 are separate.
 
-`LEDG[4]` latches on after the first SCSI sector request and clears on system reset. `LEDG[5]` latches on after the first completed SCSI sector read and clears on FPGA reconfiguration or while SDRAM BIST mode is active. If LEDG[4] lights but LEDG[5] stays off, the read is not completing through the SD path. If both light but the question-mark floppy remains, the Mac received at least one sector, so verify the image's partition map and blessed System Folder.
+In normal mode (`SW[8]=0`), `LEDG[4]` latches on after the first SCSI sector request and clears on system reset. `LEDG[5]` latches on after the first completed SCSI sector read and clears on FPGA reconfiguration or while SDRAM BIST mode is active. If LEDG[4] lights but LEDG[5] stays off, the read is not completing through the SD path.
 
 For a read-data diagnostic, set `SW[8]=1`. `HEX3..HEX0` display a 16-bit value in hexadecimal. `SW[7:6]` selects one of the first four SCSI sector reads, and `SW[5]=0` displays its low 16-bit LBA while `SW[5]=1` displays the first raw SD word. `LEDG[8:5]` show sticky checks: bit 0 (`LEDG[5]`) = LBA 1 was read; bit 1 (`LEDG[6]`) = its first word matched `0x504D` (`PM`); bit 2 (`LEDG[7]`) = LBA 98 was read; bit 3 (`LEDG[8]`) = its first word matched `0x4244` (`BD`). The captured values clear on system reset or while SDRAM BIST mode is active. The displays are blank when `SW[8]=0`.
 
