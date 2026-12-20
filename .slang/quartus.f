@@ -3,6 +3,8 @@
 
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\pll.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\sdram.v
+D:\\Source\\Repos\\MacClassic_DE0\\rtl\\sd_spi.v
+D:\\Source\\Repos\\MacClassic_DE0\\rtl\\sd_rom_loader.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\scsi.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\floppy_track_encoder.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\floppy_track_decoder.v

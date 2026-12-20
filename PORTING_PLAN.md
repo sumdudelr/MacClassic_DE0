@@ -111,20 +111,20 @@ Before trusting the Mac core on hardware, prove that your clock, VGA DAC, and 8 
 This is the major Mac Classic milestone: booting the real Classic 512 KB ROM into its built-in **System 6.0.3 ROM disk** (`⌘⌥XO`) with no SCSI or floppy disk needed yet.
 
 ### Tasks
-1. **Build an SPI-mode SD/SDHC block controller (`rtl/sd_spi.v`):**
-   * Runs `SD_CLK` slow (≤400 kHz) during `CMD0` → `CMD8` → `ACMD41` → `CMD58` (detect SDHC vs. byte-addressed SDSC) → `CMD16` (512B), then switches `SD_CLK` up to ~16.25 MHz (`clk_sys / 2`) for `CMD17` (single block read) and `CMD24` (single block write).
-   * Exposes a simple 512-byte sector interface (`lba[31:0]`, `rd`, `wr`, `ack`, `buff_addr[7:0]`, `buff_dout[15:0]`, `buff_din[15:0]`, `buff_wr`) matching what `ncr5380`, `floppy_loader`, `floppy_sd_writer`, and `pram_nvr` already speak.
-2. **Choose SD storage layout for Phase 3:**
-   * **Recommended first step (Raw LBA offsets):** Write `boot0.rom` (512 KB) to a known fixed LBA on a test SD card (e.g. via `dd` on Linux to LBA 2048, or inside a dedicated raw partition parsed from the MBR).
-   * Add a startup FSM in `MacClassic_DE0.sv` that reads 1,024 sectors (512 KB) from that base LBA and pulses `ioctl_download` / `ioctl_write` / `ioctl_addr` / `ioctl_data` (respecting `ioctl_wait`) into SDRAM, then holds `rom_loaded = 1`.
+1. **Read-only SDSC SPI controller (`rtl/sd_spi.v`) — implemented:**
+   * Initializes a standard-capacity SD card using SPI mode (`CMD0`, optional `CMD8`, `CMD55`/`ACMD41`, `CMD58`, `CMD16`) at ≤400 kHz, then reads single sectors with `CMD17` at `SD_CLK = clk_sys / 2` (16.25 MHz).
+   * Uses byte-addressed SDSC LBAs, tries legacy MMC `CMD1` initialization if `CMD55` is rejected, and rejects cards reporting the SDHC/SDXC block-addressing CCS bit. Writes and runtime disk services remain future work.
+2. **Fixed-offset ROM image — implemented:**
+   * Store the 512 KB `boot0.rom` at LBA 2048 (byte offset 1 MiB; sectors 2048–3071). The startup loader reads all 1,024 sectors and feeds the existing SDRAM download handshake, respecting `ioctl_wait`.
+   * See the README's **Preparing the SD Card ROM** section for the raw-card write command. Do not use the LBA range for another purpose.
 3. **Stub PRAM initially:** Temporarily tie `pram_ready = 1'b1` (or let `pram_nvr` time out via its `T_BACKSTOP` ~2s counter) so the Mac boots with blank PRAM.
 
 ### Periodic Test 3 — SD Read & ROM-Disk Boot
-* **Test 3A (SD Sector Check):** Read sector 0 (MBR) or the first sector of `boot0.rom` and verify the first 4 bytes (`0xA4 0x9F` / Classic ROM header bytes) on `HEX3..HEX0` or `UART_TXD`.
-  * **Pass:** SD card initializes (SDHC recognized), `boot0.rom` downloads all 512 KB (`rom_loaded` LED `LEDG[1]` turns on), and `n_reset` releases (`LEDG[3]` turns on).
+* **Test 3A (SD ROM load):** Insert an SDSC card containing the ROM at LBA 2048 and power up. The current top-level has no byte-level SD debug display.
+  * **Pass:** `LEDG[9]` (SD/controller error) stays off, the ROM download completes (`LEDG[1]` turns on), and `n_reset` releases (`LEDG[3]` turns on). SDHC cards are intentionally rejected in this milestone.
 * **Test 3B (First Mac Boot!):**
   * **Pass:** VGA switches from grey/black to light Mac grey with the blinking `?` floppy icon after the ~15s SCSI wait (or Sad Mac if ROM checksum/SDRAM failed — **note:** a Sad Mac error code on screen immediately diagnoses RAM/ROM wiring bugs!).
-  * Hold **`Windows + Alt + X + O`** (`⌘⌥XO`) on the PS/2 keyboard during startup: the Mac boots straight into the **System 6.0.3 ROM disk Finder**, and you can move the cursor and open menus/windows with the PS/2 mouse and keyboard!
+  * Verify the PS/2 shortcut **`Windows + Alt + X + O`** (`⌘⌥XO`) to boot the **System 6.0.3 ROM disk Finder**, plus keyboard/mouse interaction, after the Phase 2 PS/2 hosts are implemented.
 
 ---
 

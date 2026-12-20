@@ -9,7 +9,7 @@
 //  marked TODO hooks for:
 //    - Phase 2: 8 MB SDRAM adaptation (rtl/sdram.v + vramAccess remap)
 //    - Phase 3: PS/2 Keyboard & Mouse host modules
-//    - Phase 4: SD card block controller, ROM loader, SCSI/Floppy/PRAM
+//    - Later phase: SCSI/Floppy/PRAM SD-card block storage
 //============================================================================
 
 `timescale 1ns/100ps
@@ -90,9 +90,24 @@ reg         rom_loaded = 1'b0;
 reg         n_reset = 1'b0;
 reg         disk_act = 1'b0;
 reg         dsk_int_ds = 1'b0, dsk_int_mfm = 1'b0, dsk_int_hd = 1'b0;
-reg         old_dl = 1'b0;
 reg         old_cyc = 1'b0;
 integer     timeout = 0;
+wire        sd_ready, sd_busy, sd_error, sd_sector_done;
+wire [3:0]  sd_error_code;
+wire [15:0] sd_word_data;
+wire        sd_word_valid, sd_word_ready;
+wire [31:0] sd_rom_lba;
+wire        sd_rom_read;
+wire        rom_download_active, rom_download_done, rom_download_error;
+wire        rom_ioctl_write;
+wire [24:0] rom_ioctl_addr;
+wire [15:0] rom_ioctl_data;
+wire        ioctl_write;
+wire [24:0] ioctl_addr;
+wire [15:0] ioctl_data;
+wire        sd_debug_active = sd_error | rom_download_error;
+wire [3:0]  sd_debug_code = sd_error ? sd_error_code : 4'hF;
+reg         ioctl_wait = 1'b0;
 
 // -------------------- Board Controls & Status LEDs --------------------
 // SW[1:0] : RAM size (00 = 1 MB, 01 = 2 MB, 10/11 = 4 MB)
@@ -112,11 +127,11 @@ assign LEDG[1] = rom_loaded;
 assign LEDG[2] = pram_ready;
 assign LEDG[3] = n_reset;
 assign LEDG[4] = disk_act ^ |diskMotor;
-assign LEDG[5] = ldr_int_busy | wr_int_busy;
-assign LEDG[6] = scsi_bus_hold;
-assign LEDG[7] = bist_active;
-assign LEDG[8] = bist_pass_ok;
-assign LEDG[9] = bist_err_flag;
+assign LEDG[5] = sd_debug_active ? sd_debug_code[0] : ldr_int_busy | wr_int_busy;
+assign LEDG[6] = sd_debug_active ? sd_debug_code[1] : scsi_bus_hold;
+assign LEDG[7] = sd_debug_active ? sd_debug_code[2] : bist_active;
+assign LEDG[8] = sd_debug_active ? sd_debug_code[3] : bist_pass_ok;
+assign LEDG[9] = bist_err_flag | sd_error | rom_download_error;
 
 // -------------------- Clocks (ALTPLL) --------------------
 wire clk_mem;     // 65.0 MHz
@@ -142,12 +157,10 @@ wire      pram_restart;
 reg       pram_rst_req = 1'b0;
 wire      status_turbo = status_res640;
 
-// TODO (Phase 4): Drive rom_loaded = 1 once boot0.rom finishes loading into SDRAM.
 always @(posedge clk_sys) begin
-	old_dl <= dio_download;
-	if (!pll_locked)
+	if (!pll_locked || sdram_bist_mode)
 		rom_loaded <= 1'b0;
-	else if (old_dl & ~dio_download)
+	else if (rom_download_done)
 		rom_loaded <= 1'b1;
 end
 
@@ -198,7 +211,7 @@ assign VGA_B  = {4{vga_de & vid_pixel}};
 assign VGA_HS = hsync;
 assign VGA_VS = vsync;
 
-// -------------------- PS/2 & SD Card Stubs (TODO Phases 3 & 4) --------------------
+// -------------------- PS/2 Stub & SD Card ROM Loader --------------------
 // TODO (Phase 3): Replace with PS/2 keyboard & mouse host modules.
 // Keep PS2 pins tri-stated while stubbed.
 assign PS2_KBCLK = 1'bz;
@@ -210,10 +223,49 @@ wire [10:0] ps2_key   = 11'd0;
 wire [24:0] ps2_mouse = 25'd0;
 wire        capslock;
 
-// TODO (Phase 4): Replace with standalone SD SPI controller + ROM/Image loader.
-assign SD_CLK  = 1'b0;
-assign SD_CMD  = 1'b1;
-assign SD_DAT3 = 1'b1;
+assign dio_download = rom_download_active;
+assign ioctl_write  = rom_ioctl_write;
+assign ioctl_addr   = rom_ioctl_addr;
+assign ioctl_data   = rom_ioctl_data;
+
+sd_spi sd_spi (
+	.clk         (clk_sys),
+	.reset       (!pll_locked || sdram_bist_mode),
+	.sd_clk      (SD_CLK),
+	.sd_mosi     (SD_CMD),
+	.sd_miso     (SD_DAT0),
+	.sd_cs_n     (SD_DAT3),
+	.rd          (sd_rom_read),
+	.rd_lba      (sd_rom_lba),
+	.ready       (sd_ready),
+	.busy        (sd_busy),
+	.error       (sd_error),
+	.error_code  (sd_error_code),
+	.word_data   (sd_word_data),
+	.word_valid  (sd_word_valid),
+	.word_ready  (sd_word_ready),
+	.sector_done (sd_sector_done)
+);
+
+sd_rom_loader sd_rom_loader (
+	.clk              (clk_sys),
+	.reset            (!pll_locked || sdram_bist_mode),
+	.sd_ready         (sd_ready),
+	.sd_error         (sd_error),
+	.sd_rd            (sd_rom_read),
+	.sd_lba           (sd_rom_lba),
+	.sd_sector_done   (sd_sector_done),
+	.sd_word_data     (sd_word_data),
+	.sd_word_valid    (sd_word_valid),
+	.sd_word_ready    (sd_word_ready),
+	.ioctl_wait       (ioctl_wait),
+	.download_active  (rom_download_active),
+	.ioctl_write      (rom_ioctl_write),
+	.ioctl_addr       (rom_ioctl_addr),
+	.ioctl_data       (rom_ioctl_data),
+	.done             (rom_download_done),
+	.error            (rom_download_error)
+);
 
 // Set SCSI_DEVS = 1 (internal HDD only) to save 16 M9Ks & ~818 LEs on EP3C16.
 localparam SCSI_DEVS   = 1;
@@ -232,12 +284,6 @@ wire        sd_buff_wr   = 1'b0;
 wire  [VDNUM-1:0] img_mounted = {VDNUM{1'b0}};
 wire [63:0] img_size     = 64'd0;
 wire        img_readonly = 1'b0;
-
-assign      dio_download = 1'b0;
-wire        ioctl_write  = 1'b0;
-wire [24:0] ioctl_addr   = 25'd0;
-wire [15:0] ioctl_data   = 16'd0;
-reg         ioctl_wait   = 1'b0;
 
 // -------------------- Core Interconnects --------------------
 wire [1:0] configRAMSize = (status_mem == 2'd0) ? 2'b10 : // 1 MB
@@ -671,15 +717,21 @@ reg [15:0] dio_data = 16'd0;
 reg        dio_write = 1'b0;
 
 always @(posedge clk_sys) begin
-	if (ioctl_write) begin
-		dio_data   <= {ioctl_data[7:0], ioctl_data[15:8]};
-		dio_a      <= {3'b000, ioctl_addr[18:1]};
-		ioctl_wait <= 1'b1;
-	end
+	if (!pll_locked || sdram_bist_mode) begin
+		dio_write  <= 1'b0;
+		ioctl_wait <= 1'b0;
+		old_cyc    <= 1'b0;
+	end else begin
+		if (ioctl_write) begin
+			dio_data   <= {ioctl_data[7:0], ioctl_data[15:8]};
+			dio_a      <= {3'b000, ioctl_addr[18:1]};
+			ioctl_wait <= 1'b1;
+		end
 
-	old_cyc <= dioBusControl;
-	if (~dioBusControl) dio_write <= ioctl_wait;
-	if (old_cyc & ~dioBusControl & dio_write) ioctl_wait <= 1'b0;
+		old_cyc <= dioBusControl;
+		if (~dioBusControl) dio_write <= ioctl_wait;
+		if (old_cyc & ~dioBusControl & dio_write) ioctl_wait <= 1'b0;
+	end
 end
 
 wire download_cycle = dio_download && dioBusControl;
@@ -688,7 +740,7 @@ wire download_cycle = dio_download && dioBusControl;
 // Notice vramAccess is remapped below 8 MB (byte 0x700000 = word 0x380000) into
 // the unused external-floppy region so all of RAM + ROM + Floppy + VRAM fit in 8 MB.
 wire [21:0] sdram_addr = download_cycle ? {1'b1, dio_a[20:0]} :
-                         ~_romOE        ? {4'b0100, memoryAddr[18:1]} :
+                         ~_romOE        ? {4'b1000, memoryAddr[18:1]} :
                          vramAccess     ? {7'b1110000, memoryAddr[15:1]} :
                                           {(dskReadAckInt || dskLoadWrEn), memoryAddr[21:1]};
 

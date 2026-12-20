@@ -1,5 +1,7 @@
 VERILOG_FILE	rtl/pll.v
 VERILOG_FILE	rtl/sdram.v
+VERILOG_FILE	rtl/sd_spi.v
+VERILOG_FILE	rtl/sd_rom_loader.v
 VERILOG_FILE	rtl/scsi.v
 VERILOG_FILE	rtl/floppy_track_encoder.v
 VERILOG_FILE	rtl/floppy_track_decoder.v
@@ -21,6 +23,7 @@ VERILOG_FILE	rtl/videoTimer640.v
 VERILOG_FILE	rtl/rom640_patch.v
 VERILOG_FILE	rtl/videoShifter.v
 VERILOG_FILE	rtl/rtc.v
+VERILOG_FILE	rtl/sdram_bist.v
 SYSTEMVERILOG_FILE	rtl/fx68k/fx68k.sv
 SYSTEMVERILOG_FILE	rtl/fx68k/fx68kAlu.sv
 SYSTEMVERILOG_FILE	rtl/fx68k/uaddrPla.sv
@@ -32,4 +35,3 @@ SYSTEMVERILOG_FILE	rtl/via6522.sv
 SYSTEMVERILOG_FILE	rtl/dataController_top.sv
 SYSTEMVERILOG_FILE	rtl/pram_nvr.sv
 SYSTEMVERILOG_FILE	MacClassic_DE0.sv
-VERILOG_FILE	rtl/sdram_bist.v
