@@ -2,6 +2,7 @@ VERILOG_FILE	rtl/pll.v
 VERILOG_FILE	rtl/sdram.v
 VERILOG_FILE	rtl/sd_spi.v
 VERILOG_FILE	rtl/sd_rom_loader.v
+VERILOG_FILE	rtl/scsi_sd_bridge.v
 VERILOG_FILE	rtl/scsi.v
 VERILOG_FILE	rtl/floppy_track_encoder.v
 VERILOG_FILE	rtl/floppy_track_decoder.v

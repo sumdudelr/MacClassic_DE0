@@ -20,6 +20,10 @@ module MacClassic_DE0
 	input   [2:0] BUTTON,      // DE0 pushbuttons (active-low on board)
 	input   [9:0] SW,          // DE0 slide switches
 	output  [9:0] LEDG,        // DE0 green LEDs
+	output  [6:0] HEX0_D,
+	output  [6:0] HEX1_D,
+	output  [6:0] HEX2_D,
+	output  [6:0] HEX3_D,
 
 	// VGA 4-bit resistor DAC
 	output  [3:0] VGA_R,
@@ -59,6 +63,30 @@ module MacClassic_DE0
 	output        UART_TXD
 );
 
+function [6:0] hex7;
+	input [3:0] value;
+	begin
+		case (value)
+			4'h0: hex7 = 7'b1000000;
+			4'h1: hex7 = 7'b1111001;
+			4'h2: hex7 = 7'b0100100;
+			4'h3: hex7 = 7'b0110000;
+			4'h4: hex7 = 7'b0011001;
+			4'h5: hex7 = 7'b0010010;
+			4'h6: hex7 = 7'b0000010;
+			4'h7: hex7 = 7'b1111000;
+			4'h8: hex7 = 7'b0000000;
+			4'h9: hex7 = 7'b0010000;
+			4'hA: hex7 = 7'b0001000;
+			4'hB: hex7 = 7'b0000011;
+			4'hC: hex7 = 7'b1000110;
+			4'hD: hex7 = 7'b0100001;
+			4'hE: hex7 = 7'b0000110;
+			default: hex7 = 7'b0001110;
+		endcase
+	end
+endfunction
+
 wire        btn_reset, sw_res640, sw_wp, sw_vgatest;
 wire        pll_locked, pram_ready, scsi_bus_hold;
 wire        clk8_en_p, _cpuReset_o;
@@ -89,31 +117,75 @@ wire signed [15:0] unused_cd_snd_l, unused_cd_snd_r;
 reg         rom_loaded = 1'b0;
 reg         n_reset = 1'b0;
 reg         disk_act = 1'b0;
+reg         scsi_storage_seen = 1'b0;
+reg [2:0]   scsi_read_count = 3'd0;
+reg [1:0]   scsi_active_slot = 2'd0;
+reg         scsi_lba1_read_seen = 1'b0;
+reg         scsi_lba1_signature_seen = 1'b0;
+reg         scsi_lba98_read_seen = 1'b0;
+reg         scsi_lba98_signature_seen = 1'b0;
+reg [31:0]  scsi_read_lba0 = 32'd0;
+reg [31:0]  scsi_read_lba1 = 32'd0;
+reg [31:0]  scsi_read_lba2 = 32'd0;
+reg [31:0]  scsi_read_lba3 = 32'd0;
+reg [15:0]  scsi_read_word0 = 16'd0;
+reg [15:0]  scsi_read_word1 = 16'd0;
+reg [15:0]  scsi_read_word2 = 16'd0;
+reg [15:0]  scsi_read_word3 = 16'd0;
 reg         dsk_int_ds = 1'b0, dsk_int_mfm = 1'b0, dsk_int_hd = 1'b0;
 reg         old_cyc = 1'b0;
 integer     timeout = 0;
 wire        sd_ready, sd_busy, sd_error, sd_sector_done;
 wire [3:0]  sd_error_code;
 wire [15:0] sd_word_data;
-wire        sd_word_valid, sd_word_ready;
+wire        sd_word_valid;
+wire        sd_loader_word_valid, sd_loader_word_ready;
+wire        sd_bridge_word_valid, sd_bridge_word_ready, sd_spi_word_ready;
 wire [31:0] sd_rom_lba;
 wire        sd_rom_read;
+wire [31:0] sd_spi_lba, scsi_disk_lba;
+wire        sd_spi_rd, sd_spi_wr;
+wire [15:0] sd_spi_write_word_data;
+wire        sd_spi_write_word_valid, sd_spi_write_word_ready;
 wire        rom_download_active, rom_download_done, rom_download_error;
 wire        rom_ioctl_write;
 wire [24:0] rom_ioctl_addr;
 wire [15:0] rom_ioctl_data;
+wire        scsi_storage_rd, scsi_storage_wr, scsi_storage_ack, scsi_storage_error;
+wire        scsi_read_complete;
+wire [7:0]  scsi_storage_buff_addr;
+wire [15:0] scsi_storage_buff_dout, scsi_storage_write_word_data;
+wire        scsi_storage_buff_wr, scsi_storage_write_word_valid;
 wire        ioctl_write;
 wire [24:0] ioctl_addr;
 wire [15:0] ioctl_data;
-wire        sd_debug_active = sd_error | rom_download_error;
-wire [3:0]  sd_debug_code = sd_error ? sd_error_code : 4'hF;
+wire        sd_debug_active = sd_error | rom_download_error | scsi_storage_error;
+wire [3:0]  sd_debug_code = sd_error ? sd_error_code :
+                            rom_download_error ? 4'hF : 4'hB;
+wire [3:0]  scsi_debug_status = {scsi_lba98_signature_seen, scsi_lba98_read_seen,
+                                 scsi_lba1_signature_seen, scsi_lba1_read_seen};
+wire [15:0] scsi_display_lba = (SW[7:6] == 2'b00) ? scsi_read_lba0[15:0] :
+                               (SW[7:6] == 2'b01) ? scsi_read_lba1[15:0] :
+                               (SW[7:6] == 2'b10) ? scsi_read_lba2[15:0] :
+                                                    scsi_read_lba3[15:0];
+wire [15:0] scsi_display_word = (SW[7:6] == 2'b00) ? scsi_read_word0 :
+                                (SW[7:6] == 2'b01) ? scsi_read_word1 :
+                                (SW[7:6] == 2'b10) ? scsi_read_word2 :
+                                                     scsi_read_word3;
+wire [15:0] scsi_display_value = SW[5] ? scsi_display_word : scsi_display_lba;
 reg         ioctl_wait = 1'b0;
+
+localparam [31:0] SCSI_HDD_BASE_LBA = 32'd4096;
+localparam [31:0] SCSI_HDD_BLOCKS = 32'd1048576;
 
 // -------------------- Board Controls & Status LEDs --------------------
 // SW[1:0] : RAM size (00 = 1 MB, 01 = 2 MB, 10/11 = 4 MB)
 // SW[2]   : Resolution (0 = 512x342 Original, 1 = 640x480)
 // SW[3]   : Floppy write protect (1 = write-protected, 0 = writable)
 // SW[4]   : SDRAM BIST (1 = destructive memory test, 0 = normal operation)
+// SW[8]   : SCSI diagnostic display enable
+// SW[7:6] : SCSI diagnostic request number
+// SW[5]   : SCSI diagnostic value (0 = LBA, 1 = first raw word)
 // SW[9]   : VGA hardware smoke-test pattern (1 = test pattern, 0 = Mac video)
 // BUTTON[0]: System reset (active-low on DE0)
 
@@ -126,12 +198,16 @@ assign LEDG[0] = pll_locked;
 assign LEDG[1] = rom_loaded;
 assign LEDG[2] = pram_ready;
 assign LEDG[3] = n_reset;
-assign LEDG[4] = disk_act ^ |diskMotor;
-assign LEDG[5] = sd_debug_active ? sd_debug_code[0] : ldr_int_busy | wr_int_busy;
-assign LEDG[6] = sd_debug_active ? sd_debug_code[1] : scsi_bus_hold;
-assign LEDG[7] = sd_debug_active ? sd_debug_code[2] : bist_active;
-assign LEDG[8] = sd_debug_active ? sd_debug_code[3] : bist_pass_ok;
-assign LEDG[9] = bist_err_flag | sd_error | rom_download_error;
+assign LEDG[4] = (disk_act ^ |diskMotor) | scsi_storage_seen;
+assign LEDG[8:5] = sd_debug_active ? sd_debug_code :
+                   SW[8] ? scsi_debug_status :
+                   {bist_pass_ok, bist_active, scsi_bus_hold,
+                    ldr_int_busy | wr_int_busy | scsi_read_complete};
+assign LEDG[9] = bist_err_flag | sd_error | rom_download_error | scsi_storage_error;
+assign HEX0_D = SW[8] ? hex7(scsi_display_value[3:0]) : 7'b1111111;
+assign HEX1_D = SW[8] ? hex7(scsi_display_value[7:4]) : 7'b1111111;
+assign HEX2_D = SW[8] ? hex7(scsi_display_value[11:8]) : 7'b1111111;
+assign HEX3_D = SW[8] ? hex7(scsi_display_value[15:12]) : 7'b1111111;
 
 // -------------------- Clocks (ALTPLL) --------------------
 wire clk_mem;     // 65.0 MHz
@@ -228,6 +304,13 @@ assign ioctl_write  = rom_ioctl_write;
 assign ioctl_addr   = rom_ioctl_addr;
 assign ioctl_data   = rom_ioctl_data;
 
+assign sd_spi_rd = rom_download_active ? sd_rom_read : scsi_storage_rd;
+assign sd_spi_wr = rom_download_active ? 1'b0 : scsi_storage_wr;
+assign sd_spi_lba = rom_download_active ? sd_rom_lba : scsi_disk_lba;
+assign sd_spi_word_ready = rom_download_active ? sd_loader_word_ready : sd_bridge_word_ready;
+assign sd_loader_word_valid = rom_download_active && sd_word_valid;
+assign sd_bridge_word_valid = !rom_download_active && sd_word_valid;
+
 sd_spi sd_spi (
 	.clk         (clk_sys),
 	.reset       (!pll_locked || sdram_bist_mode),
@@ -235,15 +318,20 @@ sd_spi sd_spi (
 	.sd_mosi     (SD_CMD),
 	.sd_miso     (SD_DAT0),
 	.sd_cs_n     (SD_DAT3),
-	.rd          (sd_rom_read),
-	.rd_lba      (sd_rom_lba),
+	.rd          (sd_spi_rd),
+	.rd_lba      (sd_spi_lba),
+	.wr          (sd_spi_wr),
+	.wr_lba      (sd_spi_lba),
+	.write_word_data  (sd_spi_write_word_data),
+	.write_word_valid (sd_spi_write_word_valid),
+	.write_word_ready (sd_spi_write_word_ready),
 	.ready       (sd_ready),
 	.busy        (sd_busy),
 	.error       (sd_error),
 	.error_code  (sd_error_code),
 	.word_data   (sd_word_data),
 	.word_valid  (sd_word_valid),
-	.word_ready  (sd_word_ready),
+	.word_ready  (sd_spi_word_ready),
 	.sector_done (sd_sector_done)
 );
 
@@ -256,8 +344,8 @@ sd_rom_loader sd_rom_loader (
 	.sd_lba           (sd_rom_lba),
 	.sd_sector_done   (sd_sector_done),
 	.sd_word_data     (sd_word_data),
-	.sd_word_valid    (sd_word_valid),
-	.sd_word_ready    (sd_word_ready),
+	.sd_word_valid    (sd_loader_word_valid),
+	.sd_word_ready    (sd_loader_word_ready),
 	.ioctl_wait       (ioctl_wait),
 	.download_active  (rom_download_active),
 	.ioctl_write      (rom_ioctl_write),
@@ -273,16 +361,17 @@ localparam SCSI_CD_DEV = SCSI_DEVS;
 localparam VDNUM       = 4;
 localparam VD_PRAM     = 3;
 
+wire        scsi_disk_mounted = rom_download_done && sd_ready && !sd_error;
 wire [31:0] sd_lba[VDNUM];
 wire  [VDNUM-1:0] sd_rd;
 wire  [VDNUM-1:0] sd_wr;
-wire  [VDNUM-1:0] sd_ack = {VDNUM{1'b0}};
-wire [12:0] sd_buff_addr = 13'd0;
-wire [15:0] sd_buff_dout = 16'd0;
+wire  [VDNUM-1:0] sd_ack = {{(VDNUM-1){1'b0}}, scsi_storage_ack};
+wire [12:0] sd_buff_addr = {5'd0, scsi_storage_buff_addr};
+wire [15:0] sd_buff_dout = scsi_storage_buff_dout;
 wire [15:0] sd_buff_din[VDNUM];
-wire        sd_buff_wr   = 1'b0;
-wire  [VDNUM-1:0] img_mounted = {VDNUM{1'b0}};
-wire [63:0] img_size     = 64'd0;
+wire        sd_buff_wr   = scsi_storage_buff_wr;
+wire  [VDNUM-1:0] img_mounted = {{(VDNUM-1){1'b0}}, scsi_disk_mounted};
+wire [63:0] img_size = {23'd0, SCSI_HDD_BLOCKS, 9'd0};
 wire        img_readonly = 1'b0;
 
 // -------------------- Core Interconnects --------------------
@@ -472,6 +561,57 @@ assign sd_buff_din[0] = scsi_sd_buff_din[0];
 assign sd_lba[1]      = 32'd0;
 assign sd_buff_din[1] = 16'd0;
 
+always @(posedge clk_sys) begin
+	if (!pll_locked || sdram_bist_mode || btn_reset) begin
+		scsi_storage_seen <= 1'b0;
+		scsi_read_count <= 3'd0;
+		scsi_active_slot <= 2'd0;
+		scsi_lba1_read_seen <= 1'b0;
+		scsi_lba1_signature_seen <= 1'b0;
+		scsi_lba98_read_seen <= 1'b0;
+		scsi_lba98_signature_seen <= 1'b0;
+		scsi_read_lba0 <= 32'd0;
+		scsi_read_lba1 <= 32'd0;
+		scsi_read_lba2 <= 32'd0;
+		scsi_read_lba3 <= 32'd0;
+		scsi_read_word0 <= 16'd0;
+		scsi_read_word1 <= 16'd0;
+		scsi_read_word2 <= 16'd0;
+		scsi_read_word3 <= 16'd0;
+	end else begin
+		if (scsi_storage_rd || scsi_storage_wr)
+			scsi_storage_seen <= 1'b1;
+		if (scsi_storage_rd && (scsi_read_count < 3'd4)) begin
+			scsi_active_slot <= scsi_read_count[1:0];
+			case (scsi_read_count)
+				3'd0: scsi_read_lba0 <= scsi_sd_lba[0];
+				3'd1: scsi_read_lba1 <= scsi_sd_lba[0];
+				3'd2: scsi_read_lba2 <= scsi_sd_lba[0];
+				default: scsi_read_lba3 <= scsi_sd_lba[0];
+			endcase
+			scsi_read_count <= scsi_read_count + 3'd1;
+		end
+		if (scsi_storage_buff_wr && (scsi_storage_buff_addr == 8'd0)) begin
+			case (scsi_active_slot)
+				2'd0: scsi_read_word0 <= sd_word_data;
+				2'd1: scsi_read_word1 <= sd_word_data;
+				2'd2: scsi_read_word2 <= sd_word_data;
+				2'd3: scsi_read_word3 <= sd_word_data;
+			endcase
+			if (scsi_sd_lba[0] == 32'd1) begin
+				scsi_lba1_read_seen <= 1'b1;
+				if (sd_word_data == 16'h504D)
+					scsi_lba1_signature_seen <= 1'b1;
+			end
+			if (scsi_sd_lba[0] == 32'd98) begin
+				scsi_lba98_read_seen <= 1'b1;
+				if (sd_word_data == 16'h4244)
+					scsi_lba98_signature_seen <= 1'b1;
+			end
+		end
+	end
+end
+
 wire [7:0] pram_ext_addr, pram_ext_wdata, pram_ext_q;
 wire       pram_ext_we, pram_ext_ready, pram_wr;
 wire       pram_sd_rd, pram_sd_wr, ldr_int_sd_rd, wr_int_sd_wr;
@@ -586,6 +726,38 @@ dataController_top #(.SCSI_DEVS(SCSI_DEVS), .SCSI_CD_DEV(SCSI_CD_DEV)) dc0 (
 	.sd_buff_wr         (sd_buff_wr),
 	.cd_snd_l           (unused_cd_snd_l),
 	.cd_snd_r           (unused_cd_snd_r)
+);
+
+scsi_sd_bridge
+#(
+	.DISK_BASE_LBA (SCSI_HDD_BASE_LBA),
+	.DISK_BLOCKS   (SCSI_HDD_BLOCKS)
+)
+scsi_sd_bridge (
+	.clk                    (clk_sys),
+	.reset                  (!pll_locked || sdram_bist_mode),
+	.sd_ready               (sd_ready),
+	.sd_error               (sd_error),
+	.sd_sector_done         (sd_sector_done),
+	.sd_word_data           (sd_word_data),
+	.sd_word_valid          (sd_bridge_word_valid),
+	.sd_word_ready          (sd_bridge_word_ready),
+	.sd_lba                 (scsi_disk_lba),
+	.sd_rd                  (scsi_storage_rd),
+	.sd_wr                  (scsi_storage_wr),
+	.sd_write_word_data     (sd_spi_write_word_data),
+	.sd_write_word_valid    (sd_spi_write_word_valid),
+	.sd_write_word_ready    (sd_spi_write_word_ready),
+	.scsi_rd                (scsi_sd_rd[0]),
+	.scsi_wr                (scsi_sd_wr[0]),
+	.scsi_lba               (scsi_sd_lba[0]),
+	.scsi_ack               (scsi_storage_ack),
+	.read_complete          (scsi_read_complete),
+	.scsi_buff_din          (scsi_sd_buff_din[0]),
+	.scsi_buff_addr         (scsi_storage_buff_addr),
+	.scsi_buff_dout         (scsi_storage_buff_dout),
+	.scsi_buff_wr           (scsi_storage_buff_wr),
+	.error                  (scsi_storage_error)
 );
 
 // -------------------- PRAM & Floppy Loaders --------------------

@@ -360,7 +360,7 @@ module ncr5380
 				.sd_buff_addr_hi( sd_buff_addr_hi ),
 				.sd_buff_dout( sd_buff_dout ),
 				.sd_buff_din( sd_buff_din[i] ),
-				.sd_buff_wr( sd_buff_wr & io_ack[i] ),
+				.sd_buff_wr( sd_buff_wr & (io_ack[i] | io_rd[i]) ),
 
 				.data_holdoff( target_holdoff[i] ),
 				.cd_snd_l( target_snd_l[i] ),

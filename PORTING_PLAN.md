@@ -111,9 +111,9 @@ Before trusting the Mac core on hardware, prove that your clock, VGA DAC, and 8 
 This is the major Mac Classic milestone: booting the real Classic 512 KB ROM into its built-in **System 6.0.3 ROM disk** (`⌘⌥XO`) with no SCSI or floppy disk needed yet.
 
 ### Tasks
-1. **Read-only SDSC SPI controller (`rtl/sd_spi.v`) — implemented:**
-   * Initializes a standard-capacity SD card using SPI mode (`CMD0`, optional `CMD8`, `CMD55`/`ACMD41`, `CMD58`, `CMD16`) at ≤400 kHz, then reads single sectors with `CMD17` at `SD_CLK = clk_sys / 2` (16.25 MHz).
-   * Uses byte-addressed SDSC LBAs, tries legacy MMC `CMD1` initialization if `CMD55` is rejected, and rejects cards reporting the SDHC/SDXC block-addressing CCS bit. Writes and runtime disk services remain future work.
+1. **SDSC SPI controller (`rtl/sd_spi.v`) — implemented:**
+   * Initializes a standard-capacity SD card using SPI mode (`CMD0`, optional `CMD8`, `CMD55`/`ACMD41`, `CMD58`, `CMD16`) at ≤400 kHz, then reads and writes single sectors with `CMD17` / `CMD24` at `SD_CLK = clk_sys / 2` (16.25 MHz).
+   * Uses byte-addressed SDSC LBAs, tries legacy MMC `CMD1` initialization if `CMD55` is rejected, and rejects cards reporting the SDHC/SDXC block-addressing CCS bit. The same controller supports runtime SCSI reads and writes described in Phase 4.
 2. **Fixed-offset ROM image — implemented:**
    * Store the 512 KB `boot0.rom` at LBA 2048 (byte offset 1 MiB; sectors 2048–3071). The startup loader reads all 1,024 sectors and feeds the existing SDRAM download handshake, respecting `ioctl_wait`.
    * See the README's **Preparing the SD Card ROM** section for the raw-card write command. Do not use the LBA range for another purpose.
@@ -131,17 +131,17 @@ This is the major Mac Classic milestone: booting the real Classic 512 KB ROM int
 ## Phase 4 — SCSI Hard Disk (`ncr5380`)
 
 ### Tasks
-1. **Wire Slot 0 (`scsi_sd_*`) to the SD block controller:**
-   * Map `sd_lba[0]` to `HDD_BASE_LBA + sd_lba[0]`, and multiplex the SD block controller between the boot ROM loader (startup only) and runtime block slots (`sd_rd[0]` / `sd_wr[0]`).
-   * Drive `img_mounted[0]` with a single-cycle pulse after `rom_loaded`, and set `img_size` to the `.vhd` image size in bytes (e.g., `64'd41943040` for a 40 MB image, or read from MBR partition size).
-2. **Start READ-ONLY first:**
-   * Keep `sd_wr[0]` gated off (or ignore writes safely, returning `sd_ack` without writing to the SD card) while verifying HDD boot so a bug cannot corrupt your SD card.
-   * Once booting works cleanly, enable `CMD24` block writes to the SD card.
+1. **Wire Slot 0 (`scsi_sd_*`) to the SD block controller — implemented:**
+   * Map `sd_lba[0]` to LBA 4096 plus the SCSI LBA, and multiplex SD access between the boot ROM loader and runtime SCSI requests.
+   * Mount a fixed 1,048,576-sector (512 MiB) raw disk after the ROM loads. Dynamic VHD containers and filesystem-based image discovery are not supported.
+2. **SCSI sector reads and writes — implemented:**
+   * Read SCSI sectors into the core's sector buffer and write completed sectors back with SD `CMD24`.
+   * Runtime writes are enabled and modify the raw image in place; preserve a backup of the SD card image.
 
 ### Periodic Test 4 — SCSI HDD Boot & Read/Write
-* **Test 4A (Read-only boot):** Put a known-good Mac Classic `.vhd` image (System 6.0.8 or 7.0.1) at `HDD_BASE_LBA`.
-  * **Pass:** Mac boots directly from the SCSI HDD (no 15s wait) to the Desktop, and you can browse folders and launch apps.
-* **Test 4B (Read/Write):** Enable SD writes, duplicate a small file or change Finder icon positions, shut down, and power-cycle the DE0.
+* **Test 4A (HDD boot):** Put a known-good, exactly 512 MiB raw Mac Classic disk image (System 6.0.8 or 7.0.1) at LBA 4096.
+  * **Pass:** Mac boots from the SCSI HDD to the Desktop, and you can browse folders and launch apps.
+* **Test 4B (Read/Write):** Duplicate a small file or change Finder icon positions, shut down, and power-cycle the DE0.
   * **Pass:** Changes persist across power cycles without filesystem corruption (verify with Disk First Aid or on an emulator).
 
 ---

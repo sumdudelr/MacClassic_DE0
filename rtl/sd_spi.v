@@ -9,6 +9,11 @@ module sd_spi
 
 	input         rd,
 	input  [31:0] rd_lba,
+	input         wr,
+	input  [31:0] wr_lba,
+	input  [15:0] write_word_data,
+	input         write_word_valid,
+	output        write_word_ready,
 	output reg    ready,
 	output reg    busy,
 	output reg    error,
@@ -43,7 +48,23 @@ localparam [5:0] ST_POWER_START = 6'd0,
                  ST_CRC2_WAIT    = 6'd21,
                  ST_RELEASE_WAIT = 6'd22,
                  ST_FAILED       = 6'd23,
-                 ST_CMD_GAP_WAIT = 6'd24;
+                 ST_CMD_GAP_WAIT = 6'd24,
+                 ST_WRITE_TOKEN_START = 6'd25,
+                 ST_WRITE_TOKEN_WAIT  = 6'd26,
+                 ST_WRITE_WORD_WAIT   = 6'd27,
+                 ST_WRITE_HI_START   = 6'd28,
+                 ST_WRITE_HI_WAIT    = 6'd29,
+                 ST_WRITE_LO_START   = 6'd30,
+                 ST_WRITE_LO_WAIT    = 6'd31,
+                 ST_WRITE_CRC1_START = 6'd32,
+                 ST_WRITE_CRC1_WAIT  = 6'd33,
+                 ST_WRITE_CRC2_START = 6'd34,
+                 ST_WRITE_CRC2_WAIT  = 6'd35,
+                 ST_WRITE_RESP_START = 6'd36,
+                 ST_WRITE_RESP_WAIT  = 6'd37,
+                 ST_WRITE_BUSY_START = 6'd38,
+                 ST_WRITE_BUSY_WAIT  = 6'd39,
+                 ST_WRITE_RELEASE_WAIT = 6'd40;
 
 localparam [3:0] AFTER_CMD0  = 4'd0,
                  AFTER_CMD8  = 4'd1,
@@ -52,7 +73,8 @@ localparam [3:0] AFTER_CMD0  = 4'd0,
                  AFTER_CMD58 = 4'd4,
                  AFTER_CMD16 = 4'd5,
                  AFTER_CMD17 = 4'd6,
-                 AFTER_CMD1  = 4'd7;
+                 AFTER_CMD1  = 4'd7,
+                 AFTER_CMD24 = 4'd8;
 localparam [31:0] INIT_VOLTAGE_WINDOW = 32'h00FF8000;
 
 function [7:0] sd_crc7;
@@ -86,6 +108,7 @@ reg [1:0] extra_count;
 reg [31:0] extra_shift;
 reg [7:0] high_byte;
 reg [7:0] word_index;
+reg [15:0] write_word_hold;
 reg [7:0] byte_tx;
 reg       byte_start;
 reg       byte_busy;
@@ -98,6 +121,7 @@ reg [6:0] slow_divider;
 reg       fast_clock;
 
 wire spi_tick = fast_clock || (slow_divider == 7'd40);
+assign write_word_ready = state == ST_WRITE_WORD_WAIT;
 
 always @(posedge clk) begin
 	if (reset || fast_clock) begin
@@ -173,6 +197,7 @@ always @(posedge clk) begin
 		error_code     <= 4'd0;
 		word_data      <= 16'd0;
 		word_valid     <= 1'b0;
+		write_word_hold <= 16'd0;
 		sd_cs_n        <= 1'b1;
 		fast_clock     <= 1'b0;
 	end else begin
@@ -363,6 +388,17 @@ always @(posedge clk) begin
 					state <= ST_TOKEN_START;
 				end
 			end
+			AFTER_CMD24: begin
+				if (r1 != 8'd0) begin
+					error <= 1'b1; ready <= 1'b0; busy <= 1'b0;
+					error_code <= 4'd11;
+					sd_cs_n <= 1'b1; state <= ST_FAILED;
+				end else begin
+					wait_count <= 21'd0;
+					word_index <= 8'd0;
+					state <= ST_WRITE_TOKEN_START;
+				end
+			end
 			default: begin
 				error <= 1'b1; error_code <= 4'd15;
 				state <= ST_FAILED; sd_cs_n <= 1'b1;
@@ -407,15 +443,25 @@ always @(posedge clk) begin
 			end
 		end
 
-		ST_IDLE: if (rd && ready) begin
-			sd_cs_n <= 1'b0;
-			cmd_number <= 6'd17;
-			cmd_argument <= rd_lba << 9;
-			cmd_crc <= sd_crc7({8'h51, rd_lba << 9});
-			after_cmd <= AFTER_CMD17;
-			busy <= 1'b1;
-			word_index <= 8'd0;
-			state <= ST_CMD_START;
+		ST_IDLE: begin
+			if (wr && ready) begin
+				sd_cs_n <= 1'b0;
+				cmd_number <= 6'd24;
+				cmd_argument <= wr_lba << 9;
+				cmd_crc <= sd_crc7({8'h58, wr_lba << 9});
+				after_cmd <= AFTER_CMD24;
+				busy <= 1'b1;
+				state <= ST_CMD_START;
+			end else if (rd && ready) begin
+				sd_cs_n <= 1'b0;
+				cmd_number <= 6'd17;
+				cmd_argument <= rd_lba << 9;
+				cmd_crc <= sd_crc7({8'h51, rd_lba << 9});
+				after_cmd <= AFTER_CMD17;
+				busy <= 1'b1;
+				word_index <= 8'd0;
+				state <= ST_CMD_START;
+			end
 		end
 
 		ST_TOKEN_START: begin
@@ -479,6 +525,94 @@ always @(posedge clk) begin
 			state <= ST_RELEASE_WAIT;
 		end
 		ST_RELEASE_WAIT: if (byte_done) begin
+			state <= ST_IDLE;
+			busy <= 1'b0;
+			sector_done <= 1'b1;
+		end
+
+		ST_WRITE_TOKEN_START: begin
+			byte_tx <= 8'hFE;
+			byte_start <= 1'b1;
+			state <= ST_WRITE_TOKEN_WAIT;
+		end
+		ST_WRITE_TOKEN_WAIT: if (byte_done) state <= ST_WRITE_WORD_WAIT;
+		ST_WRITE_WORD_WAIT: if (write_word_valid) begin
+			write_word_hold <= write_word_data;
+			state <= ST_WRITE_HI_START;
+		end
+		ST_WRITE_HI_START: begin
+			byte_tx <= write_word_hold[15:8];
+			byte_start <= 1'b1;
+			state <= ST_WRITE_HI_WAIT;
+		end
+		ST_WRITE_HI_WAIT: if (byte_done) state <= ST_WRITE_LO_START;
+		ST_WRITE_LO_START: begin
+			byte_tx <= write_word_hold[7:0];
+			byte_start <= 1'b1;
+			state <= ST_WRITE_LO_WAIT;
+		end
+		ST_WRITE_LO_WAIT: if (byte_done) begin
+			if (word_index == 8'hFF) begin
+				state <= ST_WRITE_CRC1_START;
+			end else begin
+				word_index <= word_index + 8'd1;
+				state <= ST_WRITE_WORD_WAIT;
+			end
+		end
+		ST_WRITE_CRC1_START: begin
+			byte_tx <= 8'hFF;
+			byte_start <= 1'b1;
+			state <= ST_WRITE_CRC1_WAIT;
+		end
+		ST_WRITE_CRC1_WAIT: if (byte_done) state <= ST_WRITE_CRC2_START;
+		ST_WRITE_CRC2_START: begin
+			byte_tx <= 8'hFF;
+			byte_start <= 1'b1;
+			state <= ST_WRITE_CRC2_WAIT;
+		end
+		ST_WRITE_CRC2_WAIT: if (byte_done) begin
+			wait_count <= 21'd0;
+			state <= ST_WRITE_RESP_START;
+		end
+		ST_WRITE_RESP_START: begin
+			byte_tx <= 8'hFF;
+			byte_start <= 1'b1;
+			state <= ST_WRITE_RESP_WAIT;
+		end
+		ST_WRITE_RESP_WAIT: if (byte_done) begin
+			if (byte_rx == 8'hFF && wait_count != 21'h1FFFFF) begin
+				wait_count <= wait_count + 21'd1;
+				state <= ST_WRITE_RESP_START;
+			end else if (byte_rx[4:0] == 5'b00101) begin
+				wait_count <= 21'd0;
+				state <= ST_WRITE_BUSY_START;
+			end else begin
+				error <= 1'b1; ready <= 1'b0; busy <= 1'b0;
+				error_code <= 4'd11;
+				sd_cs_n <= 1'b1; state <= ST_FAILED;
+			end
+		end
+		ST_WRITE_BUSY_START: begin
+			byte_tx <= 8'hFF;
+			byte_start <= 1'b1;
+			state <= ST_WRITE_BUSY_WAIT;
+		end
+		ST_WRITE_BUSY_WAIT: if (byte_done) begin
+			if (byte_rx == 8'hFF) begin
+				sd_cs_n <= 1'b1;
+				byte_tx <= 8'hFF;
+				byte_start <= 1'b1;
+				state <= ST_WRITE_RELEASE_WAIT;
+			end else if (wait_count != 21'h1FFFFF) begin
+				wait_count <= wait_count + 21'd1;
+				state <= ST_WRITE_BUSY_START;
+			end else begin
+				error <= 1'b1; ready <= 1'b0; busy <= 1'b0;
+				error_code <= 4'd11;
+				sd_cs_n <= 1'b1; state <= ST_FAILED;
+			end
+		end
+		ST_WRITE_RELEASE_WAIT: if (byte_done) begin
 			state <= ST_IDLE;
 			busy <= 1'b0;
 			sector_done <= 1'b1;
