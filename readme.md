@@ -10,9 +10,29 @@ The Macintosh Classic now boots from the SD-backed SCSI hard disk on the DE0.
 - The standalone [MacClassic_DE0.sv](MacClassic_DE0.sv) uses a Cyclone III `ALTPLL` (`65.0 MHz` / `32.5 MHz`), the DE0 VGA output, and one SCSI hard-disk target.
 - The 8 MB SDRAM BIST has passed on hardware; the 512 KB ROM loads from an SDSC card at LBA 2048.
 - A fixed 512 MiB raw SCSI disk at LBA 4096 boots on hardware. SD sector writes are implemented, but guest write/power-cycle persistence has not yet been verified.
-- Still pending: PS/2 keyboard and mouse, floppy and PRAM SD-image mounting, and guest write-persistence testing. Sound is intentionally omitted.
+- PS/2 keyboard and mouse hosts are implemented but not yet hardware-verified. The mouse's left and right buttons both map to the Mac's single button. Floppy and PRAM SD-image mounting and guest write-persistence testing remain pending. Sound is intentionally omitted.
 
 See **[PORTING_PLAN.md](PORTING_PLAN.md)** for the full step-by-step roadmap and periodic hardware/simulation testing checkpoints.
+
+## Running the Testbenches
+
+From the repository root, with ModelSim or Questa commands available in `PATH`, create the simulation library once (skip this if `work` already exists) and compile the RTL dependencies and all current testbenches:
+
+```text
+vlib work
+vlog -sv rtl/scsi_sd_bridge.v rtl/ps2_kbd_host.sv rtl/ps2_mouse_host.sv tests/scsi_sd_bridge_tb.sv tests/ps2_kbd_host_tb.sv
+```
+
+Run each testbench as a separate simulation:
+
+```text
+vsim -c -do "run -all; quit -f" ps2_kbd_host_tb
+vsim -c -do "run -all; quit -f" scsi_sd_bridge_tb
+```
+
+Each test prints a `PASS` message on success. The keyboard test covers scan-code decoding and the Caps Lock LED command/acknowledgement flow, including a resend; the SCSI bridge test covers SD read/write transactions and LBA validation. There is currently no mouse testbench: the previous one modeled the receive/acknowledgement sequence incorrectly and was removed. Mouse initialization and packet/button behavior still need hardware verification. ModelSim may warn that `scsi_sd_bridge.v` has no `timescale` directive; this warning does not prevent the test from passing.
+
+For another testbench, add its test file and any RTL dependencies to the `vlog` command, then run `vsim` with that testbench's top-level module name. These simulations do not replace testing with the DE0 and actual PS/2 devices. ModelSim creates a `work` library and may create `transcript` and `vsim.wlf` files in the current directory.
 
 ## Preparing the SD Card ROM
 

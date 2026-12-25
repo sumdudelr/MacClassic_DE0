@@ -8,7 +8,7 @@
 //  connects Cyclone III ALTPLL + DE0 VGA + switches/LEDs, and leaves clearly
 //  marked TODO hooks for:
 //    - Phase 2: 8 MB SDRAM adaptation (rtl/sdram.v + vramAccess remap)
-//    - Phase 3: PS/2 Keyboard & Mouse host modules
+//    - Phase 2: PS/2 keyboard receiver
 //    - Later phase: SCSI/Floppy/PRAM SD-card block storage
 //============================================================================
 
@@ -173,6 +173,9 @@ wire [15:0] scsi_display_word = (SW[7:6] == 2'b00) ? scsi_read_word0 :
                                 (SW[7:6] == 2'b10) ? scsi_read_word2 :
                                                      scsi_read_word3;
 wire [15:0] scsi_display_value = SW[5] ? scsi_display_word : scsi_display_lba;
+wire [10:0] ps2_key;
+wire [24:0] ps2_mouse;
+wire        capslock;
 reg         ioctl_wait = 1'b0;
 
 localparam [31:0] SCSI_HDD_BASE_LBA = 32'd4096;
@@ -287,17 +290,23 @@ assign VGA_B  = {4{vga_de & vid_pixel}};
 assign VGA_HS = hsync;
 assign VGA_VS = vsync;
 
-// -------------------- PS/2 Stub & SD Card ROM Loader --------------------
-// TODO (Phase 3): Replace with PS/2 keyboard & mouse host modules.
-// Keep PS2 pins tri-stated while stubbed.
-assign PS2_KBCLK = 1'bz;
-assign PS2_KBDAT = 1'bz;
-assign PS2_MSCLK = 1'bz;
-assign PS2_MSDAT = 1'bz;
+// -------------------- PS/2 Keyboard & Mouse Hosts --------------------
+ps2_kbd_host keyboard_host (
+	.clk       (clk_sys),
+	.reset     (~n_reset | sdram_bist_mode | ~pll_locked),
+	.capslock  (capslock),
+	.PS2_KBCLK (PS2_KBCLK),
+	.PS2_KBDAT (PS2_KBDAT),
+	.ps2_key   (ps2_key)
+);
 
-wire [10:0] ps2_key   = 11'd0;
-wire [24:0] ps2_mouse = 25'd0;
-wire        capslock;
+ps2_mouse_host mouse_host (
+	.clk        (clk_sys),
+	.reset      (~n_reset | sdram_bist_mode | ~pll_locked),
+	.PS2_MSCLK  (PS2_MSCLK),
+	.PS2_MSDAT  (PS2_MSDAT),
+	.ps2_mouse (ps2_mouse)
+);
 
 assign dio_download = rom_download_active;
 assign ioctl_write  = rom_ioctl_write;

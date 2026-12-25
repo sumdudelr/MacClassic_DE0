@@ -10,7 +10,7 @@ Every phase ends with **concrete verification tests** so you can confirm each su
 |---|---|
 | 0. DE0 pin assignments and Quartus build | Complete |
 | 1. PLL, VGA, and SDRAM | Hardware verified; SDRAM BIST passes |
-| 2. PS/2 keyboard and mouse | Pending; input devices are not available yet |
+| 2. PS/2 keyboard and mouse | Keyboard receiver and mouse host implemented; hardware verification pending |
 | 3. SD card and ROM boot | ROM load and question-mark screen verified |
 | 4. SCSI hard disk | Implemented; boot from the SD-backed image verified on hardware |
 | 5. Floppy and PRAM SD images | Pending |
@@ -63,26 +63,27 @@ The Cyclone III PLL and DE0 SDRAM interface are integrated. The on-board SDRAM B
 [rtl/adb.sv](rtl/adb.sv) already expects `ps2_key[10:0]` and `ps2_mouse[24:0]`, so you do not need to touch the ADB protocol layer itself.
 
 ### Tasks
-1. **PS/2 Keyboard host (`rtl/ps2_kbd_host.v`):**
-   * Implement open-drain bidirectional PS/2 receiver (`PS2_KBCLK`, `PS2_KBDAT`) synchronized to `clk_sys` (32.5 MHz) with glitch filtering.
+1. **PS/2 Keyboard host (`rtl/ps2_kbd_host.sv`) — receiver implemented:**
+   * The receiver releases both open-drain lines, synchronizes them to `clk_sys` (32.5 MHz), filters glitches, and validates start, odd parity, and stop bits.
    * Decode Set-2 scan code stream (`0xE0` extended prefix, `0xF0` break prefix, plus special `Pause`/`PrtSc` if desired) into `ps2_key[10:0]`:
      * `ps2_key[10]`: toggle bit on every completed make/break event
      * `ps2_key[9]`: `1` = make (pressed), `0` = break (released)
      * `ps2_key[8]`: `1` = extended (`0xE0`), `0` = normal
      * `ps2_key[7:0]`: Set-2 scan code byte
-   * Optional: send `0xED` command to toggle keyboard Caps Lock LED from `capslock`.
-2. **PS/2 Mouse host (`rtl/ps2_mouse_host.v`):**
-   * Implement PS/2 host transmitter + receiver (`PS2_MSCLK`, `PS2_MSDAT`):
-     * On reset/power-up, pull Clock low for ≥100 µs, send `0xFF` (Reset, wait for `0xFA 0xAA 0x00`) or directly `0xF4` (Enable Data Reporting, wait for `0xFA`).
-     * Collect 3-byte movement packets (`byte0 = status`, `byte1 = dx`, `byte2 = dy`) and update `ps2_mouse[24:0]` (`{toggle, dy, dx, status}`).
-   * Note: Verify physical Y-splitter or GPIO wiring for mouse (`PS2_MSCLK`/`PS2_MSDAT`) on your DE0.
+   * The `Pause` sequence is discarded. The host sends `0xED` and the Caps Lock LED mask when the core's Caps Lock state changes.
+   * Verify make/break, extended keys, and error-frame rejection on hardware before booting Mac OS.
+2. **PS/2 Mouse host (`rtl/ps2_mouse_host.sv`) — implemented:**
+   * On reset, inhibit the clock for at least 100 µs, send `0xFF` (Reset), wait for the `0xFA` ACK, `0xAA` BAT result, and device ID, then send `0xF4` (Enable Data Reporting).
+   * Receive and validate PS/2 frames on filtered falling clock edges. Collect 3-byte movement packets (`byte0 = status`, `byte1 = dx`, `byte2 = dy`) and update `ps2_mouse[24:0]` (`{toggle, dy, dx, status}`).
+   * Map either the left or right PS/2 button to ADB's single button bit; the middle button is ignored.
+   * Verify physical Y-splitter or GPIO wiring for mouse (`PS2_MSCLK`/`PS2_MSDAT`) on your DE0.
 3. **Optional cleanup:** Remove unused Mac Plus `ps2_kbd` and `ps2_mouse` instances from [rtl/dataController_top.sv](rtl/dataController_top.sv).
 
 ### Periodic Test 2 — Standalone PS/2 Verification (Before Mac Boot)
 * **Test 2A (Keyboard):** Temporarily map `ps2_key[9:0]` to `LEDG[9:0]` (or DE0 7-segment display `HEX3..HEX0`).
   * **Pass:** Pressing/releasing keys updates the hex/LED display with the expected Set-2 scan code, `ps2_key[9]` goes `1` on press and `0` on release, `ps2_key[8]` lights for arrow/Windows (`E0`) keys, and `ps2_key[10]` toggles cleanly once per event. Confirm Left/Right `Windows` (Command `E0 1F`/`E0 27`) and `Alt` (Option `11`/`E0 11`) work.
-* **Test 2B (Mouse):** Map `ps2_mouse[2:0]` (buttons) and `ps2_mouse[15:8]` / `[23:16]` (X/Y deltas) to `LEDG` / `HEX`.
-  * **Pass:** Mouse initializes reliably on power-up/reset, moving X/Y changes deltas smoothly, and left-click toggles `ps2_mouse[0]`.
+* **Test 2B (Mouse):** Verify initialization, movement, and button reporting using a real PS/2 mouse connected through the DE0's Y-splitter. The previous mouse testbench was removed because it modeled the receive/acknowledgement framing incorrectly.
+  * **Pass:** The Mac cursor responds to X/Y movement, and either the left or right mouse button activates the Mac's single button.
 
 ---
 

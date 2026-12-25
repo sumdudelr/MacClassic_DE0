@@ -12,6 +12,8 @@ set_global_assignment -name VERILOG_FILE rtl/floppy_write_committer.v
 set_global_assignment -name VERILOG_FILE rtl/floppy_loader.v
 set_global_assignment -name VERILOG_FILE rtl/floppy_sd_writer.v
 set_global_assignment -name VERILOG_FILE rtl/floppy.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ps2_kbd_host.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ps2_mouse_host.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ps2_kbd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/adb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/adb_xcvr.sv
