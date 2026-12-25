@@ -13,7 +13,8 @@ D:\\Source\\Repos\\MacClassic_DE0\\rtl\\floppy_write_committer.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\floppy_loader.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\floppy_sd_writer.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\floppy.v
-D:\\Source\\Repos\\MacClassic_DE0\\rtl\\ps2_mouse.v
+D:\\Source\\Repos\\MacClassic_DE0\\rtl\\ps2_mouse_host.sv
+D:\\Source\\Repos\\MacClassic_DE0\\rtl\\ps2_mouse.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\scc.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\uart\\txuart.v
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\uart\\rxuart.v
@@ -31,6 +32,7 @@ D:\\Source\\Repos\\MacClassic_DE0\\rtl\\fx68k\\fx68k.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\fx68k\\fx68kAlu.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\fx68k\\uaddrPla.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\ncr5380.sv
+D:\\Source\\Repos\\MacClassic_DE0\\rtl\\ps2_kbd_host.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\ps2_kbd.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\adb.sv
 D:\\Source\\Repos\\MacClassic_DE0\\rtl\\adb_xcvr.sv

@@ -1,318 +1,275 @@
 `timescale 1ns/100ps
 
-module ps2_kbd_host
-#(
-	parameter FILTER_CYCLES = 8,
-	parameter INHIBIT_CYCLES = 3250,
-	parameter TIMEOUT_CYCLES = 325000
-)
-(
-	input             clk,
-	input             reset,
-	input             capslock,
-	inout             PS2_KBCLK,
-	inout             PS2_KBDAT,
-	output reg [10:0] ps2_key
+module ps2_kbd_host (
+    input wire clk,
+    input wire reset,
+    input wire capslock,
+    inout wire PS2_KBCLK,
+    inout wire PS2_KBDAT,
+    output reg [10:0] ps2_key
 );
 
-localparam [2:0] TX_IDLE         = 3'd0;
-localparam [2:0] TX_INHIBIT      = 3'd1;
-localparam [2:0] TX_REQUEST      = 3'd2;
-localparam [2:0] TX_WAIT_CLOCK   = 3'd3;
-localparam [2:0] TX_BITS         = 3'd4;
-localparam [2:0] TX_WAIT_ACK     = 3'd5;
-localparam [2:0] TX_WAIT_RESPONSE = 3'd6;
+    localparam [1:0] LINK_IDLE = 2'd0;
+    localparam [1:0] LINK_INHIBIT = 2'd1;
+    localparam [1:0] LINK_SEND = 2'd2;
+    localparam [1:0] LINK_RECEIVE = 2'd3;
 
-reg       clock_drive_low, data_drive_low;
-reg       clk_meta, clk_sync, clk_filtered, prev_clk;
-reg       data_meta, data_sync, data_filtered;
-reg [3:0] clk_filter_count, data_filter_count;
-reg [3:0] bit_count;
-reg [7:0] rx_shift, rx_byte;
-reg       parity_xor, parity_ok, rx_byte_valid;
-reg       extended_prefix, break_prefix;
-reg [2:0] pause_remaining;
-reg [2:0] tx_state;
-reg [15:0] inhibit_count;
-reg [18:0] timeout_count;
-reg [3:0] tx_bit_index;
-reg [7:0] tx_byte;
-reg       tx_led_phase, capslock_snapshot;
-reg       applied_capslock, applied_capslock_valid;
+    localparam [2:0] KBD_INIT = 3'd0;
+    localparam [2:0] KBD_LED1 = 3'd1;
+    localparam [2:0] KBD_LED2 = 3'd2;
+    localparam [2:0] KBD_WAIT = 3'd3;
 
-assign PS2_KBCLK = clock_drive_low ? 1'b0 : 1'bz;
-assign PS2_KBDAT = data_drive_low ? 1'b0 : 1'bz;
+    reg [7:0] clock_samples;
+    reg [7:0] data_samples;
+    reg clock_filtered;
+    reg clock_filtered_d;
+    reg data_filtered;
+    wire clock_falling = clock_filtered_d && !clock_filtered;
 
-wire clk_falling = prev_clk && !clk_filtered;
-wire clk_rising = !prev_clk && clk_filtered;
-wire [10:0] tx_frame;
+    reg [1:0] link_state;
+    reg [10:0] shift_register;
+    reg [3:0] shift_count;
+    reg [23:0] timeout_count;
+    reg [2:0] kbd_state;
+    reg [2:0] next_kbd_state;
+    reg command_request;
+    reg next_command_request;
+    reg [7:0] command_byte;
+    reg [7:0] next_command_byte;
+    reg capslock_applied;
+    reg next_capslock_applied;
+    reg capslock_snapshot;
+    reg next_capslock_snapshot;
+    reg extended_prefix;
+    reg next_extended_prefix;
+    reg break_prefix;
+    reg next_break_prefix;
+    reg [2:0] pause_remaining;
+    reg [2:0] next_pause_remaining;
 
-assign tx_frame = {1'b1, ~^tx_byte, tx_byte, 1'b0};
+    wire shift_complete = (shift_count == 4'd0);
+    wire timeout = (timeout_count == 24'hff_ffff);
+    wire receive_strobe = (link_state == LINK_RECEIVE) && shift_complete;
+    wire [7:0] receive_byte = shift_register[8:1];
+    wire receive_valid = receive_strobe &&
+                         (shift_register[10] == 1'b1) &&
+                         (shift_register[9] == ~^receive_byte);
+    wire command_parity = ~^command_byte;
 
-always @(posedge clk) begin
-	if (reset) begin
-		clk_meta          <= 1'b1;
-		clk_sync          <= 1'b1;
-		clk_filtered      <= 1'b1;
-		prev_clk          <= 1'b1;
-		data_meta         <= 1'b1;
-		data_sync         <= 1'b1;
-		data_filtered     <= 1'b1;
-		clk_filter_count  <= 4'd0;
-		data_filter_count <= 4'd0;
-	end else begin
-		clk_meta  <= PS2_KBCLK;
-		clk_sync  <= clk_meta;
-		data_meta <= PS2_KBDAT;
-		data_sync <= data_meta;
-		prev_clk  <= clk_filtered;
+    assign PS2_KBCLK = (link_state == LINK_INHIBIT) ? 1'b0 : 1'bz;
+    assign PS2_KBDAT = ((link_state == LINK_INHIBIT) ||
+                        ((link_state == LINK_SEND) && !shift_register[0])) ?
+                       1'b0 : 1'bz;
 
-		if (clk_sync == clk_filtered) begin
-			clk_filter_count <= 4'd0;
-		end else if (clk_filter_count == FILTER_CYCLES - 1) begin
-			clk_filtered <= clk_sync;
-			clk_filter_count <= 4'd0;
-		end else begin
-			clk_filter_count <= clk_filter_count + 1'b1;
-		end
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            clock_samples <= 8'h00;
+            data_samples <= 8'h00;
+            clock_filtered <= 1'b0;
+            clock_filtered_d <= 1'b0;
+            data_filtered <= 1'b0;
+        end else begin
+            clock_filtered_d <= clock_filtered;
+            clock_samples <= {clock_samples[6:0], PS2_KBCLK};
+            data_samples <= {data_samples[6:0], PS2_KBDAT};
 
-		if (data_sync == data_filtered) begin
-			data_filter_count <= 4'd0;
-		end else if (data_filter_count == FILTER_CYCLES - 1) begin
-			data_filtered <= data_sync;
-			data_filter_count <= 4'd0;
-		end else begin
-			data_filter_count <= data_filter_count + 1'b1;
-		end
-	end
-end
+            if (clock_samples[7:2] == 6'b000000)
+                clock_filtered <= 1'b0;
+            else if (clock_samples[7:2] == 6'b111111)
+                clock_filtered <= 1'b1;
 
-always @(posedge clk) begin
-	if (reset) begin
-		bit_count     <= 4'd0;
-		rx_shift      <= 8'd0;
-		rx_byte       <= 8'd0;
-		parity_xor    <= 1'b0;
-		parity_ok     <= 1'b0;
-		rx_byte_valid <= 1'b0;
-	end else begin
-		rx_byte_valid <= 1'b0;
-		if (tx_state != TX_IDLE && tx_state != TX_WAIT_RESPONSE) begin
-			bit_count  <= 4'd0;
-			rx_shift   <= 8'd0;
-			parity_xor <= 1'b0;
-			parity_ok  <= 1'b0;
-		end else if (clk_falling) begin
-			case (bit_count)
-				4'd0: begin
-					if (!data_filtered) begin
-						bit_count  <= 4'd1;
-						parity_xor <= 1'b0;
-						parity_ok  <= 1'b0;
-					end
-				end
-				4'd1, 4'd2, 4'd3, 4'd4,
-				4'd5, 4'd6, 4'd7, 4'd8: begin
-					rx_shift   <= {data_filtered, rx_shift[7:1]};
-					parity_xor <= parity_xor ^ data_filtered;
-					bit_count  <= bit_count + 1'b1;
-				end
-				4'd9: begin
-					parity_ok <= parity_xor ^ data_filtered;
-					bit_count <= 4'd10;
-				end
-				4'd10: begin
-					if (data_filtered && parity_ok) begin
-						rx_byte       <= rx_shift;
-						rx_byte_valid <= 1'b1;
-					end
-					bit_count <= 4'd0;
-				end
-				default: bit_count <= 4'd0;
-			endcase
-		end
-	end
-end
+            if (data_samples[7:2] == 6'b000000)
+                data_filtered <= 1'b0;
+            else if (data_samples[7:2] == 6'b111111)
+                data_filtered <= 1'b1;
+        end
+    end
 
-always @(posedge clk) begin
-	if (reset) begin
-		ps2_key         <= 11'd0;
-		extended_prefix <= 1'b0;
-		break_prefix    <= 1'b0;
-		pause_remaining <= 3'd0;
-	end else if (tx_state != TX_IDLE) begin
-		extended_prefix <= 1'b0;
-		break_prefix    <= 1'b0;
-		pause_remaining <= 3'd0;
-	end else if (rx_byte_valid) begin
-		if (pause_remaining != 3'd0) begin
-			pause_remaining <= pause_remaining - 1'b1;
-		end else begin
-			case (rx_byte)
-				8'hE0: extended_prefix <= 1'b1;
-				8'hF0: break_prefix <= 1'b1;
-				8'hE1: begin
-					extended_prefix <= 1'b0;
-					break_prefix <= 1'b0;
-					pause_remaining <= 3'd7;
-				end
-				default: begin
-					ps2_key <= {
-						~ps2_key[10],
-						~break_prefix,
-						extended_prefix,
-						rx_byte
-					};
-					extended_prefix <= 1'b0;
-					break_prefix <= 1'b0;
-				end
-			endcase
-		end
-	end
-end
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            link_state <= LINK_IDLE;
+            shift_register <= 11'd0;
+            shift_count <= 4'd10;
+            timeout_count <= 24'd0;
+        end else begin
+            if (timeout && !command_request)
+                link_state <= LINK_IDLE;
+            else begin
+                case (link_state)
+                    LINK_IDLE: begin
+                        if (command_request)
+                            link_state <= LINK_INHIBIT;
+                        else if (clock_falling)
+                            link_state <= LINK_RECEIVE;
+                    end
 
-always @(posedge clk) begin
-	if (reset) begin
-		tx_state              <= TX_IDLE;
-		clock_drive_low       <= 1'b0;
-		data_drive_low        <= 1'b0;
-		inhibit_count         <= 16'd0;
-		timeout_count         <= 19'd0;
-		tx_bit_index          <= 4'd0;
-		tx_byte               <= 8'hED;
-		tx_led_phase          <= 1'b0;
-		capslock_snapshot     <= 1'b0;
-		applied_capslock      <= 1'b0;
-		applied_capslock_valid <= 1'b0;
-	end else begin
-		case (tx_state)
-			TX_IDLE: begin
-				clock_drive_low <= 1'b0;
-				data_drive_low  <= 1'b0;
-				if (!applied_capslock_valid || capslock != applied_capslock) begin
-					capslock_snapshot <= capslock;
-					tx_led_phase <= 1'b0;
-					tx_byte <= 8'hED;
-					inhibit_count <= 16'd0;
-					tx_state <= TX_INHIBIT;
-				end
-			end
+                    LINK_INHIBIT: begin
+                        if (timeout_count[12])
+                            link_state <= LINK_SEND;
+                    end
 
-			TX_INHIBIT: begin
-				clock_drive_low <= 1'b1;
-				data_drive_low  <= 1'b0;
-				if (inhibit_count == INHIBIT_CYCLES - 1) begin
-					inhibit_count <= 16'd0;
-					data_drive_low <= 1'b1;
-					tx_state <= TX_REQUEST;
-				end else begin
-					inhibit_count <= inhibit_count + 1'b1;
-				end
-			end
+                    LINK_SEND: begin
+                        if (shift_complete)
+                            link_state <= LINK_IDLE;
+                    end
 
-			TX_REQUEST: begin
-				clock_drive_low <= 1'b1;
-				data_drive_low  <= 1'b1;
-				if (inhibit_count == 16'd1) begin
-					inhibit_count <= 16'd0;
-					clock_drive_low <= 1'b0;
-					timeout_count <= 19'd0;
-					tx_state <= TX_WAIT_CLOCK;
-				end else begin
-					inhibit_count <= inhibit_count + 1'b1;
-				end
-			end
+                    LINK_RECEIVE: begin
+                        if (command_request)
+                            link_state <= LINK_INHIBIT;
+                        else if (shift_complete)
+                            link_state <= LINK_IDLE;
+                    end
 
-			TX_WAIT_CLOCK: begin
-				clock_drive_low <= 1'b0;
-				data_drive_low  <= 1'b1;
-				if (clk_falling) begin
-					tx_bit_index <= 4'd0;
-					timeout_count <= 19'd0;
-					tx_state <= TX_BITS;
-				end else if (timeout_count == TIMEOUT_CYCLES - 1) begin
-					timeout_count <= 19'd0;
-					inhibit_count <= 16'd0;
-					tx_state <= TX_INHIBIT;
-				end else begin
-					timeout_count <= timeout_count + 1'b1;
-				end
-			end
+                    default: link_state <= LINK_IDLE;
+                endcase
+            end
 
-			TX_BITS: begin
-				clock_drive_low <= 1'b0;
-				if (clk_falling && tx_bit_index != 4'd0)
-					data_drive_low <= ~tx_frame[tx_bit_index];
+            if (link_state == LINK_IDLE)
+                shift_count <= 4'd10;
+            else if (link_state == LINK_INHIBIT)
+                shift_count <= 4'd11;
+            else if (clock_falling)
+                shift_count <= shift_count - 1'b1;
 
-				if (clk_rising) begin
-					if (tx_bit_index == 4'd10) begin
-						data_drive_low <= 1'b0;
-						timeout_count <= 19'd0;
-						tx_state <= TX_WAIT_ACK;
-					end else begin
-						tx_bit_index <= tx_bit_index + 1'b1;
-					end
-				end
-			end
+            if (command_request)
+                shift_register <= {1'b1, command_parity, command_byte, 1'b0};
+            else if (clock_falling && link_state != LINK_INHIBIT)
+                shift_register <= {data_filtered, shift_register[10:1]};
 
-			TX_WAIT_ACK: begin
-				clock_drive_low <= 1'b0;
-				data_drive_low  <= 1'b0;
-				if (clk_rising) begin
-					if (!data_filtered) begin
-						timeout_count <= 19'd0;
-						tx_state <= TX_WAIT_RESPONSE;
-					end else begin
-						inhibit_count <= 16'd0;
-						tx_state <= TX_INHIBIT;
-					end
-				end else if (timeout_count == TIMEOUT_CYCLES - 1) begin
-					timeout_count <= 19'd0;
-					inhibit_count <= 16'd0;
-					tx_state <= TX_INHIBIT;
-				end else begin
-					timeout_count <= timeout_count + 1'b1;
-				end
-			end
+            if (clock_falling || command_request)
+                timeout_count <= 24'd0;
+            else
+                timeout_count <= timeout_count + 1'b1;
+        end
+    end
 
-			TX_WAIT_RESPONSE: begin
-				clock_drive_low <= 1'b0;
-				data_drive_low  <= 1'b0;
-				if (rx_byte_valid) begin
-					timeout_count <= 19'd0;
-					if (rx_byte == 8'hFA) begin
-						if (!tx_led_phase) begin
-							tx_led_phase <= 1'b1;
-							tx_byte <= {5'b00000, capslock_snapshot, 2'b00};
-							inhibit_count <= 16'd0;
-							tx_state <= TX_INHIBIT;
-						end else begin
-							applied_capslock <= capslock_snapshot;
-							applied_capslock_valid <= 1'b1;
-							tx_led_phase <= 1'b0;
-							tx_state <= TX_IDLE;
-						end
-					end else if (rx_byte == 8'hFE) begin
-						inhibit_count <= 16'd0;
-						tx_state <= TX_INHIBIT;
-					end
-				end else if (timeout_count == TIMEOUT_CYCLES - 1) begin
-					timeout_count <= 19'd0;
-					inhibit_count <= 16'd0;
-					tx_state <= TX_INHIBIT;
-				end else begin
-					timeout_count <= timeout_count + 1'b1;
-				end
-			end
+    always @* begin
+        next_kbd_state = kbd_state;
+        next_command_request = 1'b0;
+        next_command_byte = 8'hFF;
+        next_capslock_applied = capslock_applied;
+        next_capslock_snapshot = capslock_snapshot;
+        next_extended_prefix = extended_prefix;
+        next_break_prefix = break_prefix;
+        next_pause_remaining = pause_remaining;
 
-			default: begin
-				tx_state <= TX_IDLE;
-				clock_drive_low <= 1'b0;
-				data_drive_low <= 1'b0;
-				inhibit_count <= 16'd0;
-			end
-		endcase
-	end
-end
+        if (timeout && (kbd_state == KBD_INIT ||
+                        kbd_state == KBD_LED1 ||
+                        kbd_state == KBD_LED2)) begin
+            next_kbd_state = KBD_INIT;
+            next_command_request = 1'b1;
+            next_command_byte = 8'hFF;
+        end else if (kbd_state == KBD_WAIT &&
+                     !capslock_applied && capslock) begin
+            next_kbd_state = KBD_LED1;
+            next_command_request = 1'b1;
+            next_command_byte = 8'hED;
+            next_capslock_snapshot = capslock;
+        end else if (kbd_state == KBD_WAIT &&
+                     capslock_applied && capslock != capslock_snapshot) begin
+            next_kbd_state = KBD_LED1;
+            next_command_request = 1'b1;
+            next_command_byte = 8'hED;
+            next_capslock_snapshot = capslock;
+        end else if (receive_valid) begin
+            case (kbd_state)
+                KBD_INIT: begin
+                    if (receive_byte == 8'hAA) begin
+                        next_kbd_state = KBD_LED1;
+                        next_command_request = 1'b1;
+                        next_command_byte = 8'hED;
+                        next_capslock_snapshot = capslock;
+                    end else if (receive_byte != 8'hFA) begin
+                        next_kbd_state = KBD_INIT;
+                        next_command_request = 1'b1;
+                        next_command_byte = 8'hFF;
+                    end
+                end
+
+                KBD_LED1: begin
+                    if (receive_byte == 8'hFA) begin
+                        next_kbd_state = KBD_LED2;
+                        next_command_request = 1'b1;
+                        next_command_byte = {5'b00000, capslock_snapshot, 2'b10};
+                    end else begin
+                        next_kbd_state = KBD_INIT;
+                        next_command_request = 1'b1;
+                        next_command_byte = 8'hFF;
+                    end
+                end
+
+                KBD_LED2: begin
+                    if (receive_byte == 8'hFA) begin
+                        next_kbd_state = KBD_WAIT;
+                        next_capslock_applied = 1'b1;
+                    end else begin
+                        next_kbd_state = KBD_INIT;
+                        next_command_request = 1'b1;
+                        next_command_byte = 8'hFF;
+                    end
+                end
+
+                KBD_WAIT: begin
+                    if (pause_remaining != 3'd0) begin
+                        next_pause_remaining = pause_remaining - 1'b1;
+                    end else begin
+                        case (receive_byte)
+                            8'hE0: next_extended_prefix = 1'b1;
+                            8'hF0: next_break_prefix = 1'b1;
+                            8'hE1: begin
+                                next_extended_prefix = 1'b0;
+                                next_break_prefix = 1'b0;
+                                next_pause_remaining = 3'd7;
+                            end
+                            default: begin
+                                next_extended_prefix = 1'b0;
+                                next_break_prefix = 1'b0;
+                                next_pause_remaining = 3'd0;
+                            end
+                        endcase
+                    end
+                end
+
+                default: next_kbd_state = KBD_INIT;
+            endcase
+        end
+    end
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            kbd_state <= KBD_INIT;
+            command_request <= 1'b0;
+            command_byte <= 8'h00;
+            capslock_applied <= 1'b0;
+            capslock_snapshot <= 1'b0;
+            extended_prefix <= 1'b0;
+            break_prefix <= 1'b0;
+            pause_remaining <= 3'd0;
+            ps2_key <= 11'd0;
+        end else begin
+            kbd_state <= next_kbd_state;
+            command_request <= next_command_request;
+            command_byte <= next_command_byte;
+            capslock_applied <= next_capslock_applied;
+            capslock_snapshot <= next_capslock_snapshot;
+            extended_prefix <= next_extended_prefix;
+            break_prefix <= next_break_prefix;
+            pause_remaining <= next_pause_remaining;
+
+            if (receive_valid && kbd_state == KBD_WAIT &&
+                pause_remaining == 3'd0) begin
+                if (receive_byte != 8'hE0 &&
+                    receive_byte != 8'hF0 &&
+                    receive_byte != 8'hE1) begin
+                    ps2_key <= {
+                        ~ps2_key[10],
+                        ~break_prefix,
+                        extended_prefix,
+                        receive_byte
+                    };
+                end
+            end
+        end
+    end
 
 endmodule

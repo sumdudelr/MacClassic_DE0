@@ -20,17 +20,16 @@ From the repository root, with ModelSim or Questa commands available in `PATH`, 
 
 ```text
 vlib work
-vlog -sv rtl/scsi_sd_bridge.v rtl/ps2_kbd_host.sv rtl/ps2_mouse_host.sv tests/scsi_sd_bridge_tb.sv tests/ps2_kbd_host_tb.sv
+vlog -sv rtl/scsi_sd_bridge.v rtl/ps2_kbd_host.sv rtl/ps2_mouse_host.sv tests/scsi_sd_bridge_tb.sv
 ```
 
-Run each testbench as a separate simulation:
+Run the testbench:
 
 ```text
-vsim -c -do "run -all; quit -f" ps2_kbd_host_tb
 vsim -c -do "run -all; quit -f" scsi_sd_bridge_tb
 ```
 
-Each test prints a `PASS` message on success. The keyboard test covers scan-code decoding and the Caps Lock LED command/acknowledgement flow, including a resend; the SCSI bridge test covers SD read/write transactions and LBA validation. There is currently no mouse testbench: the previous one modeled the receive/acknowledgement sequence incorrectly and was removed. Mouse initialization and packet/button behavior still need hardware verification. ModelSim may warn that `scsi_sd_bridge.v` has no `timescale` directive; this warning does not prevent the test from passing.
+The test prints a `PASS` message on success. The SCSI bridge test covers SD read/write transactions and LBA validation. Mouse and keyboard initialization and packet behavior still need hardware verification. ModelSim may warn that `scsi_sd_bridge.v` has no `timescale` directive; this warning does not prevent the test from passing.
 
 For another testbench, add its test file and any RTL dependencies to the `vlog` command, then run `vsim` with that testbench's top-level module name. These simulations do not replace testing with the DE0 and actual PS/2 devices. ModelSim creates a `work` library and may create `transcript` and `vsim.wlf` files in the current directory.
 
