@@ -10,7 +10,7 @@ The Macintosh Classic now boots from the SD-backed SCSI hard disk on the DE0.
 - The standalone [MacClassic_DE0.sv](MacClassic_DE0.sv) uses a Cyclone III `ALTPLL` (`65.0 MHz` / `32.5 MHz`), the DE0 VGA output, and one SCSI hard-disk target.
 - The 8 MB SDRAM BIST has passed on hardware; the 512 KB ROM loads from an SDSC card at LBA 2048.
 - A fixed 512 MiB raw SCSI disk at LBA 4096 boots on hardware. SD sector writes are implemented, but guest write/power-cycle persistence has not yet been verified.
-- PS/2 keyboard and mouse hosts are implemented but not yet hardware-verified. The mouse's left and right buttons both map to the Mac's single button. Floppy and PRAM SD-image mounting and guest write-persistence testing remain pending. Sound is intentionally omitted.
+- PS/2 keyboard and mouse hosts are implemented and hardware-verified. The mouse's left and right buttons both map to the Mac's single button. Floppy and PRAM SD-image mounting and guest write-persistence testing remain pending. Sound is intentionally omitted.
 
 See **[PORTING_PLAN.md](PORTING_PLAN.md)** for the full step-by-step roadmap and periodic hardware/simulation testing checkpoints.
 
