@@ -141,9 +141,10 @@ wire [15:0] sd_word_data;
 wire        sd_word_valid;
 wire        sd_loader_word_valid, sd_loader_word_ready;
 wire        sd_bridge_word_valid, sd_bridge_word_ready, sd_spi_word_ready;
+wire        sd_pram_word_valid, sd_pram_word_ready;
 wire [31:0] sd_rom_lba;
 wire        sd_rom_read;
-wire [31:0] sd_spi_lba, scsi_disk_lba;
+wire [31:0] sd_spi_lba, scsi_disk_lba, pram_storage_lba;
 wire        sd_spi_rd, sd_spi_wr;
 wire [15:0] sd_spi_write_word_data;
 wire        sd_spi_write_word_valid, sd_spi_write_word_ready;
@@ -152,10 +153,16 @@ wire        rom_ioctl_write;
 wire [24:0] rom_ioctl_addr;
 wire [15:0] rom_ioctl_data;
 wire        scsi_storage_rd, scsi_storage_wr, scsi_storage_ack, scsi_storage_error;
+wire        scsi_storage_busy;
 wire        scsi_read_complete;
 wire [7:0]  scsi_storage_buff_addr;
 wire [15:0] scsi_storage_buff_dout, scsi_storage_write_word_data;
 wire        scsi_storage_buff_wr, scsi_storage_write_word_valid;
+wire        pram_storage_rd, pram_storage_wr, pram_storage_ack, pram_storage_busy;
+wire [15:0] pram_storage_write_word_data, pram_storage_buff_dout;
+wire        pram_storage_write_word_valid, pram_storage_buff_wr;
+wire [7:0]  pram_storage_buff_addr;
+wire        pram_sd_pending;
 wire        ioctl_write;
 wire [24:0] ioctl_addr;
 wire [15:0] ioctl_data;
@@ -180,6 +187,7 @@ reg         ioctl_wait = 1'b0;
 
 localparam [31:0] SCSI_HDD_BASE_LBA = 32'd4096;
 localparam [31:0] SCSI_HDD_BLOCKS = 32'd1048576;
+localparam [31:0] PRAM_NVR_BASE_LBA = 32'd3072;
 
 // -------------------- Board Controls & Status LEDs --------------------
 // SW[1:0] : RAM size (00 = 1 MB, 01 = 2 MB, 10/11 = 4 MB)
@@ -313,12 +321,23 @@ assign ioctl_write  = rom_ioctl_write;
 assign ioctl_addr   = rom_ioctl_addr;
 assign ioctl_data   = rom_ioctl_data;
 
-assign sd_spi_rd = rom_download_active ? sd_rom_read : scsi_storage_rd;
-assign sd_spi_wr = rom_download_active ? 1'b0 : scsi_storage_wr;
-assign sd_spi_lba = rom_download_active ? sd_rom_lba : scsi_disk_lba;
-assign sd_spi_word_ready = rom_download_active ? sd_loader_word_ready : sd_bridge_word_ready;
+assign sd_spi_rd = rom_download_active ? sd_rom_read :
+                   pram_storage_busy ? pram_storage_rd : scsi_storage_rd;
+assign sd_spi_wr = rom_download_active ? 1'b0 :
+                   pram_storage_busy ? pram_storage_wr : scsi_storage_wr;
+assign sd_spi_lba = rom_download_active ? sd_rom_lba :
+                    pram_storage_busy ? pram_storage_lba : scsi_disk_lba;
+assign sd_spi_word_ready = rom_download_active ? sd_loader_word_ready :
+                           pram_storage_busy ? sd_pram_word_ready : sd_bridge_word_ready;
+assign sd_spi_write_word_data = rom_download_active ? 16'd0 :
+                                pram_storage_busy ? pram_storage_write_word_data :
+                                                    scsi_storage_write_word_data;
+assign sd_spi_write_word_valid = !rom_download_active &&
+                                (pram_storage_busy ? pram_storage_write_word_valid :
+                                                     scsi_storage_write_word_valid);
 assign sd_loader_word_valid = rom_download_active && sd_word_valid;
-assign sd_bridge_word_valid = !rom_download_active && sd_word_valid;
+assign sd_bridge_word_valid = !rom_download_active && !pram_storage_busy && sd_word_valid;
+assign sd_pram_word_valid = !rom_download_active && pram_storage_busy && sd_word_valid;
 
 sd_spi sd_spi (
 	.clk         (clk_sys),
@@ -371,15 +390,24 @@ localparam VDNUM       = 4;
 localparam VD_PRAM     = 3;
 
 wire        scsi_disk_mounted = rom_download_done && sd_ready && !sd_error;
+reg         pram_mount_sent = 1'b0;
+wire        pram_mount_pulse = rom_loaded && sd_ready && !pram_mount_sent;
+always @(posedge clk_sys) begin
+	if (!pll_locked || sdram_bist_mode)
+		pram_mount_sent <= 1'b0;
+	else if (pram_mount_pulse)
+		pram_mount_sent <= 1'b1;
+end
+
 wire [31:0] sd_lba[VDNUM];
 wire  [VDNUM-1:0] sd_rd;
 wire  [VDNUM-1:0] sd_wr;
-wire  [VDNUM-1:0] sd_ack = {{(VDNUM-1){1'b0}}, scsi_storage_ack};
+wire  [VDNUM-1:0] sd_ack = {pram_storage_ack, 2'b00, scsi_storage_ack};
 wire [12:0] sd_buff_addr = {5'd0, scsi_storage_buff_addr};
 wire [15:0] sd_buff_dout = scsi_storage_buff_dout;
 wire [15:0] sd_buff_din[VDNUM];
 wire        sd_buff_wr   = scsi_storage_buff_wr;
-wire  [VDNUM-1:0] img_mounted = {{(VDNUM-1){1'b0}}, scsi_disk_mounted};
+wire  [VDNUM-1:0] img_mounted = {pram_mount_pulse, 2'b00, scsi_disk_mounted};
 wire [63:0] img_size = {23'd0, SCSI_HDD_BLOCKS, 9'd0};
 wire        img_readonly = 1'b0;
 
@@ -745,7 +773,7 @@ scsi_sd_bridge
 scsi_sd_bridge (
 	.clk                    (clk_sys),
 	.reset                  (!pll_locked || sdram_bist_mode),
-	.sd_ready               (sd_ready),
+	.sd_ready               (sd_ready && !rom_download_active && !pram_sd_pending),
 	.sd_error               (sd_error),
 	.sd_sector_done         (sd_sector_done),
 	.sd_word_data           (sd_word_data),
@@ -754,8 +782,8 @@ scsi_sd_bridge (
 	.sd_lba                 (scsi_disk_lba),
 	.sd_rd                  (scsi_storage_rd),
 	.sd_wr                  (scsi_storage_wr),
-	.sd_write_word_data     (sd_spi_write_word_data),
-	.sd_write_word_valid    (sd_spi_write_word_valid),
+	.sd_write_word_data     (scsi_storage_write_word_data),
+	.sd_write_word_valid    (scsi_storage_write_word_valid),
 	.sd_write_word_ready    (sd_spi_write_word_ready),
 	.scsi_rd                (scsi_sd_rd[0]),
 	.scsi_wr                (scsi_sd_wr[0]),
@@ -766,25 +794,31 @@ scsi_sd_bridge (
 	.scsi_buff_addr         (scsi_storage_buff_addr),
 	.scsi_buff_dout         (scsi_storage_buff_dout),
 	.scsi_buff_wr           (scsi_storage_buff_wr),
+	.busy                   (scsi_storage_busy),
 	.error                  (scsi_storage_error)
 );
 
 // -------------------- PRAM & Floppy Loaders --------------------
-pram_nvr pram_nvr (
+pram_nvr
+#(
+	.IMAGE_BASE_LBA (PRAM_NVR_BASE_LBA)
+)
+pram_nvr (
 	.clk          (clk_sys),
-	.reset        (!pll_locked),
+	.reset        (!pll_locked || sdram_bist_mode),
 	.rom_loaded   (rom_loaded),
 	.mac_reset    (!n_reset),
 	.img_mounted  (img_mounted[VD_PRAM]),
-	.img_size     (img_size),
+	.img_size     (64'd512),
 	.sd_lba       (sd_lba[VD_PRAM]),
+	.sd_pending   (pram_sd_pending),
 	.sd_rd        (pram_sd_rd),
 	.sd_wr        (pram_sd_wr),
 	.sd_ack       (sd_ack[VD_PRAM]),
-	.sd_buff_addr (sd_buff_addr[7:0]),
-	.sd_buff_dout (sd_buff_dout),
+	.sd_buff_addr (pram_storage_buff_addr),
+	.sd_buff_dout (pram_storage_buff_dout),
 	.sd_buff_din  (sd_buff_din[VD_PRAM]),
-	.sd_buff_wr   (sd_buff_wr),
+	.sd_buff_wr   (pram_storage_buff_wr),
 	.osd_status   (1'b0),
 	.save_req     (1'b0),
 	.ext_addr     (pram_ext_addr),
@@ -795,6 +829,32 @@ pram_nvr pram_nvr (
 	.pram_wr      (pram_wr),
 	.ready        (pram_ready),
 	.restart      (pram_restart)
+);
+
+pram_sd_bridge pram_sd_bridge (
+	.clk                    (clk_sys),
+	.reset                  (!pll_locked || sdram_bist_mode),
+	.sd_ready               (sd_ready && !rom_download_active && !scsi_storage_busy),
+	.sd_error               (sd_error),
+	.sd_sector_done         (sd_sector_done),
+	.sd_word_data           (sd_word_data),
+	.sd_word_valid          (sd_pram_word_valid),
+	.sd_word_ready          (sd_pram_word_ready),
+	.sd_lba                 (pram_storage_lba),
+	.sd_rd                  (pram_storage_rd),
+	.sd_wr                  (pram_storage_wr),
+	.sd_write_word_data     (pram_storage_write_word_data),
+	.sd_write_word_valid    (pram_storage_write_word_valid),
+	.sd_write_word_ready    (sd_spi_write_word_ready),
+	.media_lba              (sd_lba[VD_PRAM]),
+	.media_rd               (pram_sd_rd),
+	.media_wr               (pram_sd_wr),
+	.media_ack              (pram_storage_ack),
+	.media_buff_din         (sd_buff_din[VD_PRAM]),
+	.media_buff_addr        (pram_storage_buff_addr),
+	.media_buff_dout        (pram_storage_buff_dout),
+	.media_buff_wr          (pram_storage_buff_wr),
+	.busy                   (pram_storage_busy)
 );
 
 wire [31:0] ldr_int_sd_lba, wr_int_sd_lba;

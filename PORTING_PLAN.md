@@ -13,7 +13,7 @@ Every phase ends with **concrete verification tests** so you can confirm each su
 | 2. PS/2 keyboard and mouse | Keyboard receiver and mouse host implemented; hardware verification pending |
 | 3. SD card and ROM boot | ROM load and question-mark screen verified |
 | 4. SCSI hard disk | Implemented; boot from the SD-backed image verified on hardware |
-| 5. Floppy and PRAM SD images | Pending |
+| 5. Floppy and PRAM SD images | PRAM hardware-verified; floppy mounting pending |
 
 SCSI writes are implemented, but guest write and power-cycle persistence have not yet been explicitly tested.
 
@@ -123,18 +123,20 @@ This is the major Mac Classic milestone: booting the real Classic 512 KB ROM int
 
 ---
 
-## Phase 5 — SuperDrive Floppy, PRAM Persistence & Optional FAT32 (Pending)
+## Phase 5 — SuperDrive Floppy, PRAM Persistence & Optional FAT32 (PRAM Hardware-Verified)
 
 ### Tasks
 1. **Floppy (`floppy_loader` + `floppy_sd_writer`, slot 2):** The core loader/writer are present, but the DE0 does not yet mount a floppy image from the SD card.
    * Wire `sd_rd[2]` / `sd_wr[2]` with `FLOPPY_BASE_LBA + sd_lba[2]` and `img_size` (must match exact raw sizes: `409600`, `819200`, `737280`, or `1474560` bytes).
    * Use a DE0 `BUTTON` edge to pulse `img_mounted[2]` (insert/swap floppy) and `SW[3]` for write-protect.
-2. **PRAM (`pram_nvr`, slot 3):** The controller is present, but PRAM is not yet backed by a mounted SD-card image.
-   * Wire `sd_rd[3]` / `sd_wr[3]` to a 1-sector PRAM LBA (`releases/MacClassic.nvr` initially all-zero 512 bytes) and pulse `img_mounted[3]` at startup.
+2. **PRAM (`pram_nvr`, slot 3) — implemented and hardware-verified:**
+   * Use fixed LBA 3072 (one 512-byte sector), between the ROM region (LBAs 2048–3071) and HDD region (starting at LBA 4096). `releases/MacClassic.nvr` is the initial all-zero image.
+   * Mount once after ROM load and SD initialization. The PRAM bridge serializes the slot's 512-byte buffer to the shared SD controller and arbitrates against SCSI requests; the FPGA does not browse a filesystem.
+   * PRAM load/save persistence across a power cycle passed on hardware; automatic saves occur after about two seconds of settling.
 3. **(Optional) FAT32 File Browser / Soft-CPU Upgrade:**
    * Once raw-offset operation is rock solid, you can add a small soft core (e.g., PicoRV32 or Nios II/e) in the remaining ~4–5K LEs + freed M9Ks to mount `boot0.rom`, `*.vhd`, `*.dsk`, and `*.nvr` from a FAT32 SD card and select floppy images over UART or `BUTTON`+`HEX` display.
 
 ### Periodic Test 5 — Full System Acceptance
 * **Floppy Read/Write:** Insert an 800K GCR and a 1.44 MB MFM `.dsk` image, copy a file onto the floppy with `SW[3]=0`, eject from Finder, wait for `LEDG[5]` (`wr_int_busy`) to clear, and verify the modified `.dsk` reads back cleanly after reboot.
-* **PRAM Persistence:** Change Mouse speed or Desktop pattern in Control Panel, wait >2 seconds, power-cycle the DE0, and verify settings persist.
+* **PRAM Persistence — passed on hardware:** PRAM settings survive a power cycle using the SD-backed sector at LBA 3072.
 * **640×480 Mode:** Flip `SW[2] = 1`, press reset (`BUTTON[0]`), and verify 640×480 Finder boots and runs smoothly.

@@ -27,6 +27,7 @@ module scsi_sd_bridge
 	output reg [7:0] scsi_buff_addr,
 	output reg [15:0] scsi_buff_dout,
 	output reg    scsi_buff_wr,
+	output        busy,
 	output reg    error
 );
 
@@ -51,6 +52,7 @@ assign sd_word_ready = (state == ST_READ);
 assign sd_write_word_data = {sector_buffer[word_index][7:0], sector_buffer[word_index][15:8]};
 assign sd_write_word_valid = (state == ST_WRITE_STREAM);
 assign scsi_ack = (state == ST_ACK);
+assign busy = (state != ST_IDLE && state != ST_ERROR);
 
 always @(*) begin
 	scsi_buff_addr = 8'd0;

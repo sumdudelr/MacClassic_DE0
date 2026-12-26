@@ -10,7 +10,7 @@ The Macintosh Classic now boots from the SD-backed SCSI hard disk on the DE0.
 - The standalone [MacClassic_DE0.sv](MacClassic_DE0.sv) uses a Cyclone III `ALTPLL` (`65.0 MHz` / `32.5 MHz`), the DE0 VGA output, and one SCSI hard-disk target.
 - The 8 MB SDRAM BIST has passed on hardware; the 512 KB ROM loads from an SDSC card at LBA 2048.
 - A fixed 512 MiB raw SCSI disk at LBA 4096 boots on hardware. SD sector writes are implemented, but guest write/power-cycle persistence has not yet been verified.
-- PS/2 keyboard and mouse hosts are implemented and hardware-verified. The mouse's left and right buttons both map to the Mac's single button. Floppy and PRAM SD-image mounting and guest write-persistence testing remain pending. Sound is intentionally omitted.
+- PS/2 keyboard and mouse hosts are implemented and hardware-verified. The mouse's left and right buttons both map to the Mac's single button. PRAM loads from and saves to its SD image at LBA 3072, with persistence verified across power cycles; floppy mounting remains pending. Sound is intentionally omitted.
 
 See **[PORTING_PLAN.md](PORTING_PLAN.md)** for the full step-by-step roadmap and periodic hardware/simulation testing checkpoints.
 
@@ -20,7 +20,7 @@ From the repository root, with ModelSim or Questa commands available in `PATH`, 
 
 ```text
 vlib work
-vlog -sv rtl/scsi_sd_bridge.v rtl/ps2_kbd_host.sv rtl/ps2_mouse_host.sv tests/scsi_sd_bridge_tb.sv
+vlog -sv rtl/scsi_sd_bridge.v rtl/pram_sd_bridge.v rtl/pram_nvr.sv rtl/ps2_kbd_host.sv rtl/ps2_mouse_host.sv tests/scsi_sd_bridge_tb.sv tests/pram_sd_bridge_tb.sv tests/pram_nvr_tb.sv
 ```
 
 Run the testbench:
@@ -29,7 +29,19 @@ Run the testbench:
 vsim -c -do "run -all; quit -f" scsi_sd_bridge_tb
 ```
 
-The test prints a `PASS` message on success. The SCSI bridge test covers SD read/write transactions and LBA validation. Mouse and keyboard initialization and packet behavior still need hardware verification. ModelSim may warn that `scsi_sd_bridge.v` has no `timescale` directive; this warning does not prevent the test from passing.
+Run the PRAM sector bridge test as well:
+
+```text
+vsim -c -do "run -all; quit -f" pram_sd_bridge_tb
+```
+
+Run the PRAM NVR load test as well:
+
+```text
+vsim -c -do "run -all; quit -f" pram_nvr_tb
+```
+
+The bridge tests cover SD read/write transactions, LBA selection, byte ordering, and zero padding in the unused half-sector. The NVR test verifies sector load into the core and packs those bytes back into the expected save-sector words. Mouse and keyboard initialization and packet behavior still need hardware verification. ModelSim may warn that the storage RTL modules have no `timescale` directive; these warnings do not prevent the tests from passing.
 
 For another testbench, add its test file and any RTL dependencies to the `vlog` command, then run `vsim` with that testbench's top-level module name. These simulations do not replace testing with the DE0 and actual PS/2 devices. ModelSim creates a `work` library and may create `transcript` and `vsim.wlf` files in the current directory.
 
@@ -66,6 +78,12 @@ sudo dd if=system7-512m.img of=/dev/sdX bs=512 seek=4096 conv=notrunc,fsync stat
 ```
 
 Replace `/dev/sdX` with the correct whole-card device, not a partition. This overwrites the image region on the card; back up anything important first. The controller reads and writes the mounted SCSI image, but the ROM area and the gap before LBA 4096 are separate.
+
+## Preparing the PRAM Image
+
+The 512-byte raw PRAM image is stored at LBA 3072 (byte offset 1.5 MiB), between the ROM at LBAs 2048–3071 and the SCSI image at LBA 4096. Use the provided `releases/MacClassic.nvr` image as the initial all-zero sector. The controller accesses this fixed raw sector directly; it does not find `.nvr` files through a card filesystem.
+
+PRAM load and save persistence have been verified on the DE0 across a power cycle. Automatic saves are delayed until PRAM changes have settled (about two seconds).
 
 In normal mode (`SW[8]=0`), `LEDG[4]` latches on after the first SCSI sector request and clears on system reset. `LEDG[5]` latches on after the first completed SCSI sector read and clears on FPGA reconfiguration or while SDRAM BIST mode is active. If LEDG[4] lights but LEDG[5] stays off, the read is not completing through the SD path.
 

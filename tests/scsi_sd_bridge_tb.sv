@@ -22,6 +22,7 @@ reg scsi_wr = 1'b0;
 reg [31:0] scsi_lba = 32'd0;
 wire scsi_ack;
 wire read_complete;
+wire busy;
 reg [15:0] scsi_buff_din = 16'd0;
 wire [7:0] scsi_buff_addr;
 wire [15:0] scsi_buff_dout;
@@ -57,6 +58,7 @@ scsi_sd_bridge
 	.scsi_buff_addr         (scsi_buff_addr),
 	.scsi_buff_dout         (scsi_buff_dout),
 	.scsi_buff_wr           (scsi_buff_wr),
+	.busy                   (busy),
 	.error                  (error)
 );
 
